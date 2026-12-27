@@ -1,0 +1,183 @@
+.pair-guide {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.pair-guide h2 svg {
+  color: var(--primary);
+}
+.pair-local {
+  color: var(--muted);
+  font-size: 12px;
+}
+.pair-goals,
+.pair-select {
+  display: grid;
+  gap: 10px;
+}
+.pair-goals {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px 0 20px;
+}
+.pair-goals button {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 4px;
+  color: #415851;
+  background: var(--soft);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.pair-goals button:hover {
+  border-color: #bfdace;
+}
+.pair-goals button[aria-pressed='true'] {
+  color: var(--primary);
+  background: var(--mint);
+  border-color: #73ab9c;
+}
+.pair-select {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pair-select label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #40564f;
+}
+.pair-select label:only-child {
+  grid-column: 1 / -1;
+}
+.pair-select select {
+  min-height: 40px;
+  width: 100%;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+.pair-peer,
+.pair-plan p,
+.pair-steps label > span > span {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.pair-peer {
+  margin-top: 10px;
+}
+.pair-plan {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.pair-plan h3 {
+  font-size: 16px;
+  margin-bottom: 6px;
+}
+.pair-meter {
+  margin-top: 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+  color: var(--primary);
+  gap: 12px;
+}
+.pair-meter progress {
+  flex: 1;
+  height: 5px;
+}
+.pair-meter button {
+  font-size: 12px;
+  min-height: 28px;
+}
+.pair-steps {
+  padding: 0;
+  list-style: none;
+}
+.pair-steps label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  cursor: pointer;
+}
+.pair-steps input {
+  flex: none;
+  margin-top: 2px;
+}
+.pair-steps strong {
+  display: block;
+  margin-bottom: 3px;
+  font-weight: 550;
+}
+.pair-steps input:checked + span strong {
+  color: var(--primary);
+}
+.pair-plan .pair-caveat {
+  margin-top: 2px;
+  font-size: 12px;
+}
+.pair-help {
+  border-radius: 11px;
+  background: var(--soft);
+  margin-top: 14px;
+  font-size: 13px;
+}
+.pair-help summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 14px;
+  color: #36534a;
+  font-weight: 550;
+}
+.pair-help summary::-webkit-details-marker {
+  display: none;
+}
+.pair-help[open] svg {
+  transform: rotate(180deg);
+}
+.pair-help p {
+  padding: 0 14px 13px;
+}
+.pair-destination {
+  margin-top: 13px;
+  min-height: 30px;
+}
+.pairing-page #local-ble {
+  scroll-margin: 100px;
+}
+@container (max-width: 405px) {
+  .pair-goals {
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    margin: 14px 0;
+  }
+  .pair-goals button {
+    flex-direction: row;
+    padding: 10px 5px;
+    gap: 6px;
+  }
+  .pair-goals button svg {
+    width: 16px;
+  }
+  .pair-select {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pair-select label:first-child {
+    grid-column: 1/-1;
+  }
+  .pair-select select {
+    padding: 8px 6px;
+    font-size: 14px;
+  }
+  .pair-meter {
+    gap: 8px;
+  }
+}

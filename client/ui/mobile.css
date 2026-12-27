@@ -1,0 +1,588 @@
+@media (min-width: 1550px) {
+  :root {
+    --side: 242px;
+    --gap: 25px;
+    --pad: 27px;
+  }
+  .canvas {
+    padding-top: 44px;
+  }
+  .heading {
+    margin-bottom: 33px;
+  }
+  .pair-card,
+  .composer {
+    min-height: 238px;
+  }
+  .pair-body {
+    padding: 33px 34px;
+  }
+  .recent,
+  .members {
+    min-height: 302px;
+  }
+}
+@media (max-width: 1200px) {
+  :root {
+    --side: 196px;
+    --gap: 17px;
+    --pad: 20px;
+  }
+  .canvas {
+    padding: 28px 30px 20px;
+  }
+  .sidebar {
+    padding: 27px 13px 19px;
+  }
+  .sidebar .brand {
+    padding: 0 6px;
+  }
+  .pair-body {
+    padding: 24px;
+  }
+  .feature {
+    gap: 12px;
+    min-height: 102px;
+    padding: 16px;
+  }
+  .feature-label span {
+    font-size: 12px;
+  }
+  .feature-label strong {
+    font-size: 15px;
+  }
+  .feature-art {
+    width: 47px;
+  }
+  .pair-code {
+    font-size: 36px;
+  }
+  .history-page {
+    grid-template-columns: 1.38fr 1fr;
+  }
+}
+@media (max-width: 1050px) {
+  :root {
+    --side: 175px;
+    --gap: 15px;
+    --pad: 18px;
+  }
+  .canvas {
+    padding: 26px 24px 18px;
+  }
+  .sidebar .brand strong {
+    display: none;
+  }
+  .nav-item {
+    height: 44px;
+    padding: 0 12px;
+  }
+  .profile {
+    gap: 9px;
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+  .profile > svg {
+    display: none;
+  }
+  .pair-body {
+    padding: 21px;
+  }
+  .network-art {
+    right: -1%;
+    width: 48%;
+  }
+  .feature {
+    padding: 14px;
+    gap: 10px;
+    min-height: 94px;
+  }
+  .feature-art {
+    width: 43px;
+  }
+  .feature-arrow {
+    display: none;
+  }
+  .overview-bottom {
+    grid-template-columns: 1.3fr 1fr;
+  }
+  .history-filter {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .history-filter .search {
+    max-width: none;
+  }
+  .history-filter .segments button {
+    flex: 1;
+  }
+  .screen-actions {
+    gap: 12px;
+  }
+  .config-line {
+    gap: 10px;
+  }
+  .config-line .segments button {
+    padding: 7px 11px;
+  }
+  .latency {
+    display: none;
+  }
+  .tags .tag.host:not(:only-child) {
+    display: none;
+  }
+  .member,
+  .board-entry {
+    gap: 10px;
+  }
+}
+@media (max-width: 900px) {
+  :root {
+    --side: 0px;
+    --pad: 20px;
+  }
+  .canvas {
+    padding: 22px 21px calc(95px + env(safe-area-inset-bottom));
+  }
+  .sidebar {
+    display: contents;
+  }
+  .sidebar .brand,
+  .side-foot,
+  .nav-label {
+    display: none;
+  }
+  .sidebar nav {
+    position: fixed;
+    z-index: 10;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: #fffe;
+    border-top: 1px solid var(--line);
+    backdrop-filter: blur(18px);
+    margin: 0;
+    box-shadow: 0 -3px 17px #183e2905;
+  }
+  .nav-item {
+    flex-direction: column;
+    gap: 4px;
+    height: 56px;
+    font-size: 12px;
+    position: relative;
+    justify-content: center;
+    padding: 0 4px;
+  }
+  .nav-item .live-dot {
+    position: absolute;
+    top: 9px;
+    left: calc(50% + 12px);
+  }
+  .nav-item[aria-current='page'] {
+    background: #edf7f2;
+  }
+  .mobile-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+  .brand img {
+    height: 32px;
+    width: 32px;
+  }
+  .brand span {
+    font-size: 21px;
+  }
+  .brand {
+    height: 34px;
+  }
+  .heading {
+    margin-bottom: 19px;
+  }
+  .heading-text {
+    gap: 12px;
+  }
+  h1 {
+    font-size: 25px;
+  }
+  .invite-btn {
+    min-height: 38px;
+  }
+  .toast {
+    bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+  dialog .toast {
+    bottom: 20px;
+  }
+  .media-grid {
+    grid-template-columns: minmax(0, 1.4fr) minmax(250px, 1fr);
+  }
+}
+@media (max-width: 740px) {
+  :root {
+    --pad: 18px;
+    --radius: 16px;
+  }
+  .canvas {
+    padding: 16px 16px calc(95px + env(safe-area-inset-bottom));
+  }
+  .overview-top,
+  .overview-bottom,
+  .media-grid,
+  .settings-grid,
+  .history-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview-top {
+    gap: 13px;
+  }
+  .pair-card {
+    min-height: 187px;
+  }
+  .pair-code {
+    font-size: 39px;
+  }
+  .pair-body {
+    padding: 21px 24px;
+    gap: 20px;
+  }
+  .network-art {
+    right: -2%;
+    width: min(56%, 255px);
+  }
+  .pair-address {
+    max-width: 85%;
+  }
+  .composer {
+    min-height: 185px;
+    gap: 12px;
+    padding: 17px var(--pad) 15px;
+  }
+  .composer textarea {
+    font-size: 16px;
+    flex-basis: 69px;
+    min-height: 69px;
+    padding: 9px 12px;
+  }
+  .feature {
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 5px;
+    min-height: 100px;
+    text-align: center;
+  }
+  .feature-art {
+    width: 48px;
+  }
+  .feature-label {
+    flex: 0;
+    gap: 2px;
+  }
+  .feature-label strong {
+    font-size: 14px;
+  }
+  .feature-label span {
+    display: none;
+  }
+  .feature-grid {
+    gap: 11px;
+  }
+  .recent,
+  .members {
+    min-height: 0;
+    padding-top: 15px;
+  }
+  .no-records {
+    min-height: 160px;
+    padding: 15px 0 5px;
+  }
+  .no-records > svg {
+    height: 53px;
+    margin: 0 0 7px;
+  }
+  .roster {
+    max-height: none;
+  }
+  .latency {
+    display: inline;
+  }
+  .member {
+    padding: 11px 0;
+  }
+  .history-page > .stack {
+    display: contents;
+  }
+  .history-page > .stack > .composer {
+    order: -1;
+  }
+  .history-card {
+    min-height: 330px;
+  }
+  .history-filter {
+    margin: 15px 0 10px;
+  }
+  .history-filter .search input,
+  input[type='text'],
+  select {
+    font-size: 16px;
+  }
+  .screen-empty,
+  .audio-empty,
+  .bt-empty {
+    min-height: 236px;
+    margin-top: 13px;
+    padding: 23px 14px;
+  }
+  .steps li {
+    font-size: 13px;
+  }
+  .entry-actions .tool {
+    width: 31px;
+    height: 35px;
+  }
+  .video-tools .tool {
+    width: 34px;
+    height: 34px;
+  }
+  .large-art {
+    width: 68px;
+  }
+  .entry-card {
+    padding: 28px 23px;
+  }
+  .no-records small {
+    font-size: 12px;
+  }
+  footer {
+    justify-content: center;
+    padding-top: 16px;
+    font-size: 11px;
+  }
+  .foot-version {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  :root {
+    --gap: 14px;
+    --pad: 17px;
+  }
+  .brand strong {
+    font-size: 13px;
+  }
+  .heading-text {
+    gap: 9px;
+  }
+  .heading {
+    margin-bottom: 14px;
+    min-height: 37px;
+  }
+  h1 {
+    font-size: 23px;
+    white-space: nowrap;
+  }
+  h2 {
+    font-size: 16px;
+  }
+  h3 {
+    font-size: 17px;
+  }
+  .mobile-brand {
+    margin-bottom: 19px;
+  }
+  .invite-btn {
+    padding: 0 12px;
+    font-size: 13px;
+    gap: 6px;
+    min-height: 36px;
+  }
+  .invite-btn span {
+    max-width: 73px;
+  }
+  .status-label {
+    padding: 4px 7px;
+    font-size: 11px;
+    gap: 5px;
+  }
+  .status-label .live-dot {
+    height: 6px;
+    width: 6px;
+  }
+  .pair-body {
+    padding: 17px 19px 18px;
+    gap: 18px;
+  }
+  .pair-card {
+    min-height: 170px;
+  }
+  .pair-address {
+    font-size: 12px;
+    min-height: 30px;
+    padding: 5px 8px;
+    gap: 5px;
+  }
+  .network-art {
+    width: 48%;
+    right: -1%;
+    top: -13%;
+  }
+  .pair-code {
+    font-size: 34px;
+  }
+  .pairing-line {
+    gap: 4px;
+    margin-top: 0;
+  }
+  .guest-details h2 {
+    font-size: 20px;
+  }
+  .guest-details .muted {
+    font-size: 13px;
+  }
+  .code-widget > div:first-child {
+    font-size: 13px;
+  }
+  .file-pick {
+    min-height: 36px;
+  }
+  .composer textarea::placeholder {
+    font-size: 14px;
+  }
+  .feature {
+    padding: 12px 3px;
+    gap: 6px;
+    min-height: 89px;
+  }
+  .feature-art {
+    width: 43px;
+  }
+  .feature-label strong {
+    font-size: 13px;
+  }
+  .nav-item {
+    font-size: 11px;
+    white-space: nowrap;
+    height: 51px;
+  }
+  .sidebar nav {
+    gap: 2px;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .modal-body {
+    padding: 19px;
+  }
+  .invite-code .pair-code {
+    font-size: 27px;
+  }
+  .entry-meta {
+    gap: 5px;
+    font-size: 11px;
+  }
+  .entry-meta span + span:before {
+    padding-right: 5px;
+  }
+  .entry-icon {
+    width: 31px;
+    height: 33px;
+  }
+  .board-entry {
+    gap: 8px;
+  }
+  .entry-actions {
+    gap: 0;
+  }
+  .entry-actions .tool {
+    width: 29px;
+  }
+  .config-line {
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .config-line .segments button {
+    font-size: 12px;
+    padding: 7px 9px;
+  }
+  .screen-actions .btn {
+    padding: 0 12px;
+  }
+  .slider-line {
+    gap: 9px;
+  }
+  .local-audio .btn {
+    padding: 0 12px;
+  }
+  .capability {
+    gap: 10px;
+  }
+  .steps ol {
+    gap: 13px;
+  }
+  .ongoing {
+    gap: 7px;
+    font-size: 12px;
+    padding: 10px 12px;
+  }
+}
+@media (max-width: 375px) {
+  .canvas {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .heading .status-label,
+  .latency {
+    display: none;
+  }
+  .pair-code {
+    font-size: 30px;
+  }
+  .pair-body {
+    padding: 16px;
+  }
+  .network-art {
+    width: 45%;
+    right: -1%;
+  }
+  .tags .tag.host {
+    display: none;
+  }
+  .feature-grid {
+    gap: 8px;
+  }
+  .entry-actions .tool {
+    width: 27px;
+  }
+  .config-line select {
+    font-size: 13px;
+  }
+  .invite-code .pair-code {
+    font-size: 23px;
+  }
+  .slider-line output {
+    min-width: 49px;
+  }
+}
+
+/* Preserve the visual viewport while iOS focuses form controls, without disabling pinch zoom. */
+@media (hover: none), (max-width: 720px) {
+  .entry-card input:not(.pin),
+  .name-form input,
+  .invite label select,
+  .search input,
+  .composer textarea,
+  .screen-config select,
+  .live-publish input {
+    font-size: 16px;
+  }
+  .entry-card .btn,
+  .entry-card .text-button {
+    touch-action: manipulation;
+  }
+}
