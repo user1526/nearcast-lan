@@ -83,7 +83,11 @@ try {
       const cdp = await page.context().newCDPSession(page)
       const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
       await touch('touchStart', [{ x: box.x + box.width * 0.25, y: box.y + box.height * 0.35 }])
+      // Model a deliberate mask drag. With three same-tick events Chromium
+      // can classify this as a fling and suppress the following confirm tap.
+      await page.waitForTimeout(90)
       await touch('touchMove', [{ x: box.x + box.width * 0.75, y: box.y + box.height * 0.65 }])
+      await page.waitForTimeout(175)
       await touch('touchEnd', [])
       await cdp.detach()
     }

@@ -9,9 +9,11 @@ const assetList = new Map<string, [string, string]>([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/live-processor.js', ['live-processor.js', 'text/javascript; charset=utf-8']],
+  ['/receiver-processor.js', ['receiver-processor.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/nearcast-android.apk', ['nearcast-android.apk', 'application/vnd.android.package-archive']],
+  ['/nearcast-tv.apk', ['nearcast-tv.apk', 'application/vnd.android.package-archive']],
   ['/mark.svg', ['mark.svg', 'image/svg+xml']],
 ])
 
@@ -41,6 +43,9 @@ export class WebAssets {
   hasAndroid() {
     return existsSync(join(this.root, 'nearcast-android.apk'))
   }
+  hasTV() {
+    return existsSync(join(this.root, 'nearcast-tv.apk'))
+  }
   async respond(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
     const entry = assetList.get(path)
     if (!entry || !['GET', 'HEAD'].includes(req.method ?? '')) return false
@@ -54,8 +59,7 @@ export class WebAssets {
         this.cache.set(file, asset)
       }
     } catch (error) {
-      if (file === 'nearcast-android.apk' && (error as NodeJS.ErrnoException).code === 'ENOENT')
-        return false
+      if (file.endsWith('.apk') && (error as NodeJS.ErrnoException).code === 'ENOENT') return false
       throw new RoomError('build', '请先执行 npm run build', 503)
     }
     const compress =
@@ -66,8 +70,8 @@ export class WebAssets {
     res.writeHead(200, {
       Vary: 'Accept-Encoding',
       'Content-Type': type,
-      ...(file === 'nearcast-android.apk' && {
-        'Content-Disposition': 'attachment; filename="nearcast-android.apk"',
+      ...(file.endsWith('.apk') && {
+        'Content-Disposition': 'attachment; filename="' + file + '"',
       }),
       'Content-Length': bytes.length,
       ...(compress && { 'Content-Encoding': 'gzip' }),

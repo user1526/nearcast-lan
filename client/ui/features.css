@@ -316,9 +316,6 @@
 .slider-line input {
   flex: 1;
 }
-.adjust-note small {
-  color: var(--muted);
-}
 .track-list h2 {
   margin-bottom: 12px;
 }

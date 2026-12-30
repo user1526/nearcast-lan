@@ -1,11 +1,30 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
+import { listenWeb } from '../server/transport.ts'
 import type { ChildProcess } from 'node:child_process'
 import { MemoryFileStore, ensureSpace } from '../server/files.ts'
 import { createNearcast } from '../server/app.ts'
 import { type Announcement, MacBonjour } from '../server/discovery.ts'
 import { LIMITS, VERSION, type FileEntry } from '../shared/protocol.ts'
+
+test('房间与手机配对服务自动重选浏览器禁用的随机端口', async (t) => {
+  const server = createServer((_, res) => res.end('ok'))
+  t.after(() => {
+    server.close()
+  })
+  const address = server.address.bind(server)
+  let first = true
+  t.mock.method(server, 'address', () => {
+    if (!first) return address()
+    first = false
+    return { address: '127.0.0.1', family: 'IPv4', port: 6000 }
+  })
+  const port = await listenWeb(server, '127.0.0.1')
+  assert.ok(!first && port !== 6000)
+  assert.equal(await (await fetch('http://127.0.0.1:' + port)).text(), 'ok')
+})
 
 test('内存适配器维护配额，重复键、长度错误及清除后容量可预测', () => {
   const store = new MemoryFileStore()

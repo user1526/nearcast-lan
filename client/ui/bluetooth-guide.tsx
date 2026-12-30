@@ -9,6 +9,7 @@ import {
   Smartphone,
 } from 'lucide-react'
 import { useRoom } from './context.ts'
+import { tvWebView } from '../helpers.ts'
 import './bluetooth-guide.css'
 
 const goals = [
@@ -20,6 +21,11 @@ const goals = [
 type Goal = (typeof goals)[number][0]
 
 const systems = {
+  tv: {
+    name: '安卓电视',
+    open: '在邻享电视菜单中选「系统蓝牙」，或用遥控器打开电视的蓝牙设置，搜索音箱。',
+    output: '在电视声音设置中选中音箱，再到「电视音频输出」核对实际出声设备。',
+  },
   android: {
     name: 'Android',
     open: '下拉快捷设置，长按「蓝牙」，打开蓝牙并点「与新设备配对」。',
@@ -68,6 +74,7 @@ interface Guide {
 // A local, editable initial suggestion. Room members do not report their operating system.
 function localSystem(): System {
   const ua = navigator.userAgent
+  if (tvWebView()) return 'tv'
   if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ipad'
   if (/iPhone/.test(ua)) return 'iphone'
   if (/Android/.test(ua)) return 'android'
@@ -79,19 +86,27 @@ function localSystem(): System {
 
 function soundGuide(system: System): Guide {
   const local = systems[system]
+  const tv = system === 'tv'
   return {
     title: local.name + ' 连接耳机或音箱',
-    intro: '在系统里完成配对和声音输出设置，无需启动网页的 BLE 连接。',
+    intro: tv
+      ? '部分小米电视或盒子同时只让一台蓝牙音频设备出声。请以本机实际输出为准，多台音箱也可以分别连接不同设备。'
+      : '在系统里完成配对和声音输出设置，无需启动网页的 BLE 连接。',
     steps: [
       ['让配件进入配对模式', '检查电量，按说明书操作配对键。若已连接旧设备，先在旧设备上断开。'],
       ['打开本机蓝牙', local.open],
       ['选中配件名称', '核对名称，再按系统提示配对或连接。需要 PIN 时查配件说明书。'],
       ['确认声音来自配件', local.output + ' 先用较低音量试听。'],
     ],
-    help: [
-      '配对了却没有声音',
-      '先检查系统输出与静音，再检查播放应用的音量。若邻享曾单独指定输出，进入「音频同播」恢复默认或重新选择输出。',
-    ],
+    help: tv
+      ? [
+          '第二台音箱没有声音',
+          '先用较低音量逐台试听。若电视只提供一路输出，让另一台手机或电脑连接第二台音箱，加入同一房间并收听同一音源，再到「音频同播 › 音箱组」分配声道。',
+        ]
+      : [
+          '配对了却没有声音',
+          '先检查系统输出与静音，再检查播放应用的音量。若邻享曾单独指定输出，进入「音频同播」恢复默认或重新选择输出。',
+        ],
   }
 }
 
@@ -124,7 +139,7 @@ function peerGuide(local: System, remote: System | '', join: string): Guide {
       intro: '选好另一端系统，即可查看这组设备适用的连接方法。',
       steps: [
         ['核对本机系统', '当前按 ' + systems[local].name + ' 显示，请按实际系统调整。'],
-        ['指定另一端', '选择已加入房间的手机、平板或电脑，或保留「手动指定」。'],
+        ['指定另一端', '选择已加入房间的手机、平板、电视或电脑，或保留「手动指定」。'],
         ['确认另一端系统', '请选择实际系统。设备名称相同也不代表支持相同的蓝牙服务。'],
         ['确认需要的功能', '传文件可直接使用共享空间。要让两边都出声，请选「两端同播」。'],
       ],
@@ -322,7 +337,7 @@ function systemOptions() {
 
 export function BluetoothGuide({ supported }: { supported: boolean }) {
   const { room, self, info } = useRoom()
-  const [goal, selectGoal] = useState<Goal>('pair')
+  const [goal, selectGoal] = useState<Goal>(() => (tvWebView() ? 'sound' : 'pair'))
   const [local, setLocal] = useState<System>(localSystem)
   const [remote, setRemote] = useState<System | ''>('')
   const [target, setTarget] = useState('')

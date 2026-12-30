@@ -31,7 +31,7 @@ export function pcmPlaylist(seconds, bits, rate) {
   ]
 }
 
-// Optional macOS coverage with freshly encoded unprotected test data.
+// Use the system encoder on macOS unless NEARCAST_FFMPEG selects FFmpeg.
 // Low-level, deterministic dither prevents constant samples from compressing
 // to a few KiB. No file from outside the temporary directory is ever read.
 export async function encodedFixture(wave, bits, format) {
@@ -48,13 +48,26 @@ export async function encodedFixture(wave, bits, format) {
       wave.writeIntLE(wave.readIntLE(i, width) + mask, i, width)
     }
     await writeFile(input, wave)
-    execFileSync(
-      '/usr/bin/afconvert',
-      flac
-        ? ['-f', 'flac', '-d', 'flac', input, output]
-        : ['-f', 'm4af', '-d', 'aac', '-b', '192000', input, output],
-      { timeout: 60000 },
-    )
+    const ffmpeg = process.env.NEARCAST_FFMPEG
+    const options = { timeout: 60000, windowsHide: true }
+    if (process.platform === 'darwin' && !ffmpeg) {
+      execFileSync(
+        '/usr/bin/afconvert',
+        flac
+          ? ['-f', 'flac', '-d', 'flac', input, output]
+          : ['-f', 'm4af', '-d', 'aac', '-b', '192000', input, output],
+        options,
+      )
+    } else {
+      const codec = flac
+        ? ['-c:a', 'flac', '-sample_fmt', bits === 24 ? 's32' : 's16']
+        : ['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192000', '-use_editlist', '1']
+      execFileSync(
+        ffmpeg || 'ffmpeg',
+        ['-nostdin', '-loglevel', 'error', '-i', input, ...codec, output],
+        options,
+      )
+    }
     return {
       name: flac ? '02-rolling.flac' : '02-indexed.m4a',
       mimeType: flac ? 'audio/flac' : 'audio/mp4',

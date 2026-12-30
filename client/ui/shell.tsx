@@ -6,6 +6,7 @@ import {
   BookOpenText,
   ChevronRight,
   CircleHelp,
+  Clapperboard,
   History,
   LayoutGrid,
   LoaderCircle,
@@ -24,6 +25,11 @@ import { RoomContext, type Layer, type Page, useRoom } from './context.ts'
 import { Brand, DeviceIcon, LiveDot, Toast, Tool } from './parts.tsx'
 import { Overview, HistoryPage } from './sharing.tsx'
 import { AudioPage } from './live.tsx'
+import { CinemaPage } from './cinema.tsx'
+import { observePause, playbackPaused, resumeLocalPlayback } from '../audio/playback-session.ts'
+import { observeSink, sinkStatus } from '../audio/native-sink.ts'
+import { postNative, nativeInfo } from '../native.ts'
+import { nativeEdition } from '../../shared/edition.ts'
 import { BluetoothPage, ScreenPage } from './media.tsx'
 import { DialogLayer, SettingsPage } from './settings.tsx'
 
@@ -32,20 +38,32 @@ const pages = {
   history: { title: '共享记录', icon: History, panel: HistoryPage },
   screen: { title: '屏幕共享', icon: MonitorUp, panel: ScreenPage },
   audio: { title: '音频同播', icon: AudioLines, panel: AudioPage },
+  cinema: { title: '邻享观影', icon: Clapperboard, panel: CinemaPage },
   bluetooth: { title: '蓝牙设备', icon: Bluetooth, panel: BluetoothPage },
   settings: { title: '连接设置', icon: Settings2, panel: SettingsPage },
 }
 
 function getPage(): Page {
   const key = location.hash.slice(1)
+  if (key === 'cinema' && !nativeEdition) return 'overview'
   return Object.prototype.hasOwnProperty.call(pages, key) ? (key as Page) : 'overview'
 }
 function Entrance({ client, view }: { client: Nearcast; view: ViewState }) {
   const [name, changeName] = useState(client.name)
   const [code, changeCode] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [permanent, setPermanent] = useState(false)
+  const canKeep = nativeEdition && view.info?.canRememberPermanently && view.info.tls
+  const trusted = !!view.info?.tls || !view.info?.lan
   const [help, showHelp] = useState(false)
   const waiting = view.phase === 'loading' || view.phase === 'joining' || view.phase === 'reconnecting'
   const consoleView = view.info?.local && !client.guestView
+  const appLink =
+    view.info?.lan &&
+    !view.info.local &&
+    /Android/i.test(navigator.userAgent) &&
+    !/(?:NearcastAndroid|NearcastTV)/i.test(navigator.userAgent) &&
+    !/^127\.|^localhost$/.test(location.hostname)
   useEffect(() => {
     if (view.id) changeCode('')
   }, [view.id])
@@ -56,7 +74,8 @@ function Entrance({ client, view }: { client: Nearcast; view: ViewState }) {
   }
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (name.trim() && code.length === 6 && !waiting) void client.join(name, code)
+    if (name.trim() && code.length === 6 && !waiting)
+      void client.join(name, code, false, !!view.info?.deviceMemory && remember, !!canKeep && permanent)
   }
   return (
     <main className="entrance">
@@ -134,6 +153,42 @@ function Entrance({ client, view }: { client: Nearcast; view: ViewState }) {
                   required
                 />
               </label>
+              {view.info?.deviceMemory && (
+                <label className="remember-device">
+                  <input
+                    type="checkbox"
+                    aria-label="记住此设备"
+                    checked={remember}
+                    onChange={(event) => {
+                      setRemember(event.currentTarget.checked)
+                      setPermanent(false)
+                    }}
+                  />
+                  <span>
+                    记住此设备
+                    <small>
+                      {canKeep
+                        ? permanent
+                          ? '直至撤销或清除本机数据。'
+                          : '30 天内自动加入。'
+                        : view.info.deviceMemory === 'month'
+                          ? '30 天内用此浏览器自动加入。'
+                          : '本次开房期间用此浏览器自动加入。'}
+                      {trusted ? '仅在个人设备上勾选。' : 'HTTP 为明文，请谨慎勾选。'}
+                    </small>
+                  </span>
+                </label>
+              )}
+              {canKeep && remember && (
+                <div className="segments memory-period" role="group" aria-label="记住时长">
+                  <button type="button" aria-pressed={!permanent} onClick={() => setPermanent(false)}>
+                    30 天
+                  </button>
+                  <button type="button" aria-pressed={permanent} onClick={() => setPermanent(true)}>
+                    永久
+                  </button>
+                </div>
+              )}
               {view.problem && (
                 <div className="entry-error" role="alert">
                   {view.problem}
@@ -158,10 +213,38 @@ function Entrance({ client, view }: { client: Nearcast; view: ViewState }) {
                 在主机浏览器打开「共享空间」，从左上方配对卡片查看。配对码会随主机重启或手动更换而变化。
               </p>
             )}
+            {appLink && (
+              <div className="app-pairing">
+                <a
+                  className="text-button"
+                  href={'nearcast://room?address=' + encodeURIComponent(location.origin)}
+                >
+                  在邻享 App 打开
+                </a>
+                {view.info?.android && (
+                  <a
+                    className="text-button"
+                    href="/nearcast-android.apk"
+                    download="Nearcast-Android.apk"
+                  >
+                    下载手机 APK
+                  </a>
+                )}
+                {view.info?.tv && (
+                  <a className="text-button" href="/nearcast-tv.apk" download="Nearcast-TV.apk">
+                    下载电视 APK
+                  </a>
+                )}
+              </div>
+            )}
           </>
         )}
       </section>
-      <p className="entry-foot">{location.origin}</p>
+      <p className="entry-foot">
+        {nativeEdition
+          ? (nativeInfo()?.origin ?? view.info?.publicOrigin ?? location.origin)
+          : location.origin}
+      </p>
     </main>
   )
 }
@@ -170,13 +253,15 @@ function NavItem({ id }: { id: Page }) {
   const { page, go, room, view } = useRoom()
   const { title, icon: Icon } = pages[id]
   const active =
-    id === 'screen'
-      ? room.screenOwnerId
-      : id === 'audio'
-        ? room.audio.running || !!room.live?.length
-        : id === 'bluetooth'
-          ? view.peer
-          : false
+    id === 'cinema'
+      ? room.cinema
+      : id === 'screen'
+        ? room.screenOwnerId
+        : id === 'audio'
+          ? room.audio.running || !!room.live?.length
+          : id === 'bluetooth'
+            ? view.peer
+            : false
   return (
     <button className="nav-item" aria-current={page === id ? 'page' : undefined} onClick={() => go(id)}>
       <Icon size={19} />
@@ -191,12 +276,13 @@ function SideBar() {
   return (
     <aside className="sidebar">
       <Brand />
-      <nav aria-label="主导航">
+      <nav aria-label="主导航" className={nativeEdition ? 'native-rail' : undefined}>
         <NavItem id="overview" />
         <NavItem id="history" />
         <div className="nav-label">媒体与设备</div>
         <NavItem id="screen" />
         <NavItem id="audio" />
+        {nativeEdition && <NavItem id="cinema" />}
         <NavItem id="bluetooth" />
       </nav>
       <div className="side-foot">
@@ -259,22 +345,24 @@ function Header() {
 }
 function SharingSound() {
   const { client, room, self, page, go } = useRoom()
+  useSyncExternalStore(client.live.subscribe, client.live.snapshot)
   const own = room.live?.filter((source) => source.ownerId === self.id)
-  if (!own?.length) return null
+  if (!own?.length && !client.live.pending) return null
   return (
     <div className="ongoing">
       <AudioLines size={17} />
-      <span>本机正在分享 {own.length} 路应用声音</span>
+      <span>
+        {own?.length
+          ? `本机正在分享 ${own.length} 路${own.some((s) => s.music) ? '' : '应用'}声音`
+          : '正在准备分享声音'}
+      </span>
       {page !== 'audio' && (
         <button className="text-button" onClick={() => go('audio')}>
           管理
           <ChevronRight size={14} />
         </button>
       )}
-      <button
-        className="text-button danger"
-        onClick={() => own.forEach((source) => client.live.stop(source.id))}
-      >
+      <button className="text-button danger" onClick={() => client.live.stopPublishing()}>
         <Square size={13} />
         停止分享声音
       </button>
@@ -284,6 +372,20 @@ function SharingSound() {
 
 function Ongoing() {
   const { page, view, room, client, go } = useRoom()
+  if (nativeEdition && page !== 'cinema' && room.cinema)
+    return (
+      <div className="ongoing">
+        <Clapperboard size={17} />
+        <span>
+          {room.members.find((d) => d.id === room.cinema?.ownerId)?.name} ·{' '}
+          {room.cinema.running ? '正在放映' : '已选择影片'}
+        </span>
+        <button className="text-button" onClick={() => go('cinema')}>
+          邻享观影
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    )
   const sharing = view.screen.phase === 'sharing'
   const watching = view.screen.phase === 'watching'
   if (page !== 'screen' && (sharing || watching || room.screenOwnerId)) {
@@ -328,6 +430,8 @@ function Ongoing() {
 
 export function App({ client }: { client: Nearcast }) {
   const view = useSyncExternalStore(client.subscribe, client.snapshot)
+  const pausedHere = useSyncExternalStore(observePause, playbackPaused)
+  const output = useSyncExternalStore(observeSink, sinkStatus)
   const [page, setPage] = useState<Page>(getPage)
   const [layer, setLayer] = useState<Layer | null>(null)
   const [address, setAddress] = useState('')
@@ -354,7 +458,9 @@ export function App({ client }: { client: Nearcast }) {
   if (!room || !info || !self) return <Entrance client={client} view={view} />
   const selectedAddress = info.addresses.includes(address)
     ? address
-    : (info.addresses[0] ?? location.origin)
+    : (info.addresses[0] ??
+      (nativeEdition && !info.local ? (nativeInfo()?.origin ?? info.publicOrigin) : undefined) ??
+      location.origin)
   const Panel = pages[page].panel
   return (
     <RoomContext.Provider
@@ -365,13 +471,54 @@ export function App({ client }: { client: Nearcast }) {
         <main className="workspace">
           <div className="canvas">
             <Header />
+            {output === 'blocked' && (
+              <div className="ongoing" role="status">
+                <AudioLines size={17} />
+                <span>所选音箱不可用，本路已静音</span>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    if (!postNative({ type: 'settings' })) client.notify('请在应用中重新打开房间', true)
+                  }}
+                >
+                  检查输出
+                </button>
+              </div>
+            )}
+            {pausedHere && (
+              <div className="ongoing" role="status">
+                <AudioLines size={17} />
+                <span>本机收听已暂停</span>
+                <button className="text-button" onClick={resumeLocalPlayback}>
+                  恢复本机收听
+                </button>
+              </div>
+            )}
             <SharingSound />
             <Ongoing />
-            <Panel />
+            {nativeEdition ? (
+              <>
+                {(page === 'screen' ||
+                  view.screen.phase === 'sharing' ||
+                  view.screen.phase === 'watching') && (
+                  <div hidden={page !== 'screen'}>
+                    <ScreenPage />
+                  </div>
+                )}
+                {(page === 'cinema' || client.cinema?.source) && (
+                  <div hidden={page !== 'cinema'}>
+                    <CinemaPage />
+                  </div>
+                )}
+                {page !== 'screen' && page !== 'cinema' && <Panel />}
+              </>
+            ) : (
+              <Panel />
+            )}
             <footer>
               <BookOpenText size={14} />
               <span>仅在当前房间共享 · 记录保留 1 小时</span>
-              <span className="foot-version">Nearcast 0.3</span>
+              <span className="foot-version">Nearcast 0.7</span>
             </footer>
           </div>
         </main>

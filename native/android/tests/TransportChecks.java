@@ -17,6 +17,7 @@ public final class TransportChecks {
     }
 
     private static void check() throws Exception {
+        MonitorChecks.run();
         for (String input:new String[]{"http://localhost:4777","192.168.1.1:0043","10.1.2.3//","8.8.8.8","https://github.com","10.500.0.1:4777",
           "https://172.32.1.2","10.0.0.1:0","192.168.1.8?foo=1","http://10.0.0.1:15/api",
           "http://10.0.0.1@host","http://010.0.0.1","169.253.1.1","http://127.0.0.1:8800"}) {
@@ -60,11 +61,41 @@ public final class TransportChecks {
             if(!ImageIO.write(image,"jpeg",bytes))throw new AssertionError("Cannot create JPEG");
             byte[] video=bytes.toByteArray();
             byte[][] pcm={new byte[LiveTrack.BYTES],new byte[LiveTrack.BYTES]};
-            pcm[0][0]=1; pcm[1][0]=2;
+            for (int i=0;i<LiveTrack.BYTES;i+=2) { pcm[0][i]=1; pcm[1][i]=2; }
+            java.util.function.LongSupplier elapsed=()->System.nanoTime()/1_000_000L;
+            MonitorTimeline.Delay delay=new MonitorTimeline.Delay().window(1).step(-1000);
+            MonitorTimeline monitor=new MonitorTimeline(spec.tracks,delay,elapsed);
+            PreviewTimeline preview=new PreviewTimeline(0,elapsed);
+            link.preview(preview);
+            PcmMixer.Output speaker=new PcmMixer.Output(0,PcmMixer.STEREO,100,0);
+            short[] samples=new short[PcmMixer.BLOCK_SAMPLES];
+            boolean restarted=false, mixed=false, single=false;
+            link.monitor(monitor);
             for(int i=0;i<260 && !done.await(40,TimeUnit.MILLISECONDS);i++) {
                 if(i%6==0)link.image(video);
                 for(int j=0;j<2;j++)link.audio(spec.tracks[j],pcm[j]);
+                if(!restarted && monitor.queued(0)>0 && monitor.queued(1)>0){
+                    link.monitor(null);
+                    if(monitor.queued(0)!=0 || monitor.queued(1)!=0)throw new AssertionError("Old history retained");
+                    monitor=new MonitorTimeline(spec.tracks,delay,elapsed);
+                    link.monitor(monitor);
+                    restarted=true;
+                }
+                link.calibrate();
+                monitor.render(elapsed.getAsLong(),speaker,samples);
+                if(restarted && !mixed && samples[0]==3 && preview.frames()>0){
+                    if(preview.due().jpeg!=video)throw new AssertionError("Preview did not reuse the uploaded JPEG");
+                    mixed=true;
+                    System.out.println("MONITOR_READY");
+                }
+                if(mixed && !single && spec.tracks[0].removed && samples[0]==2 && monitor.queued(0)==0){
+                    if(link.audience()!=1)throw new AssertionError("Count only other room listeners");
+                    single=true;
+                    System.out.println("MONITOR_SINGLE");
+                }
             }
+            if(!single || monitor.queued(1)!=0)throw new AssertionError("Failed to clear returned PCM: "+monitor.status());
+            if(!preview.closed() || preview.frames()!=0)throw new AssertionError("Preview not cleared at stop");
             if(!"主机已结束屏幕共享".equals(reason.get())) throw new AssertionError("Unexpected stop: "+reason.get());
             System.out.println("ANDROID_LINK_OK");
         }finally{link.stop("finished");}

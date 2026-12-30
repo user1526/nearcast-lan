@@ -26,8 +26,8 @@ export async function probeM4a(file: Blob, signal?: AbortSignal): Promise<number
  * The extra silent packets are discarded, never inserted in room time.
  * They protect the very first frame on engines that trim 2112 samples
  * automatically when the file's own encoder delay is shorter. */
-function adts(
-  index: M4aIndex,
+export function adts(
+  index: Pick<M4aIndex, 'channels' | 'frequency' | 'offsets'>,
   bytes: DataView,
   first: number,
   limit: number,

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ScreenZoom } from '../links/zoom.ts'
+import { observeVisibility } from '../visibility.ts'
 
 /** Only the transparent hit area receives gestures. Tools and the page remain native. */
 export function useScreenZoom(watching: boolean) {
@@ -87,7 +88,7 @@ export function useScreenZoom(watching: boolean) {
     for (const name of ['gesturestart', 'gesturechange', 'gestureend'])
       target.addEventListener(name, (event) => event.preventDefault(), { signal, passive: false })
     const interrupt = () => zoom.cancel()
-    document.addEventListener('visibilitychange', interrupt, { signal })
+    const unwatch = observeVisibility(interrupt)
     window.addEventListener('blur', interrupt, { signal })
     const resize = () => {
       interrupt()
@@ -106,6 +107,7 @@ export function useScreenZoom(watching: boolean) {
     }
     return () => {
       observer?.disconnect()
+      unwatch()
       controller.abort()
       player.style.removeProperty('--stream-transform')
       reset.current = undefined

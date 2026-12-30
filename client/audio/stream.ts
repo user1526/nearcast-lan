@@ -1,7 +1,11 @@
 import { ensureActive } from '../cancel.ts'
+import { roomHidden } from '../visibility.ts'
+import { nativeInfo } from '../native.ts'
+import { playlistStatus } from './native-sink.ts'
 import { STREAM_AUDIO_MS } from '../../shared/media.ts'
 import { durationMs, sameOriginMedia } from './decode.ts'
 import { MediaCursor } from './media-clock.ts'
+import { mobilePlayback, playbackPaused } from './playback-session.ts'
 import { HARD_DRIFT_MS, startPoint, type Placement, type ScheduledVoice } from './voice.ts'
 
 import { StreamTransferError } from './block-reader.ts'
@@ -136,6 +140,10 @@ export class StreamVoice implements ScheduledVoice {
   private stallTimer?: ReturnType<typeof setTimeout>
   private stopped = false
   private started = false
+  private resuming = false
+  private lastResume = -Infinity
+  private hiddenSince?: number
+  private hiddenAttempt = 0
   private lastSeek = -Infinity
   private lastRateChange = -Infinity
   private seekLeadMs = 0
@@ -182,6 +190,12 @@ export class StreamVoice implements ScheduledVoice {
     }
     audio.onpause = () => {
       if (!this.stopped && this.started && audio.paused && !audio.ended) {
+        if (mobilePlayback() || roomHidden()) {
+          this.clearStall()
+          if (context.currentTime - this.lastResume >= 1) void this.resume()
+          else if (!playbackPaused()) this.watchStall()
+          return
+        }
         failed(this, '系统暂停了分段音频，请重新启用播放')
       }
     }
@@ -191,6 +205,7 @@ export class StreamVoice implements ScheduledVoice {
       this.watchStall()
     }
     audio.onplaying = audio.onseeked = () => {
+      if (!audio.paused) this.clearInterruption()
       if (!audio.seeking && audio.readyState >= 3) this.clearStall()
     }
     const arm = () => {
@@ -265,6 +280,81 @@ export class StreamVoice implements ScheduledVoice {
     }
   }
 
+  private clearInterruption() {
+    this.hiddenSince = undefined
+    this.hiddenAttempt = 0
+  }
+
+  /** Range decoders sometimes remain paused even though the WebView and
+   * foreground player still run. Reuse the drift check. Never retry an
+   * explicit local pause or a permissions failure while in the background. */
+  retryWhileLocked(time: number) {
+    const audio = this.options.asset.audio
+    if (
+      !this.started ||
+      this.resuming ||
+      !audio.paused ||
+      audio.ended ||
+      playbackPaused() ||
+      !roomHidden() ||
+      this.hiddenAttempt >= 2
+    )
+      return
+    const native = nativeInfo()
+    if (
+      !native?.enabled ||
+      (native.platform !== 'android' && native.platform !== 'tv') ||
+      playlistStatus() !== 'active'
+    )
+      return
+    this.hiddenSince ??= time
+    if (time - this.hiddenSince < (this.hiddenAttempt ? 30 : 8) || time - this.lastResume < 1) return
+    this.hiddenAttempt++
+    void this.resume()
+  }
+
+  /** Resume at the current room position, not the stale decoder cursor. */
+  async resume(): Promise<void> {
+    const { context, asset, failed, ended } = this.options
+    const audio = asset.audio
+    if (
+      this.stopped ||
+      this.resuming ||
+      !this.started ||
+      !audio.paused ||
+      audio.ended ||
+      context.state !== 'running' ||
+      playbackPaused()
+    )
+      return
+    const now = context.currentTime
+    if (now >= this.endTime) return ended(this)
+    if (roomHidden()) this.hiddenSince ??= now
+    else this.clearInterruption()
+    this.lastResume = now
+    this.resuming = true
+    try {
+      this.cursor?.cancel()
+      audio.currentTime = Math.max(this.offsetMs, this.expected(now)) / 1000
+      this.watchStall()
+      await audio.play()
+      if (!audio.paused) this.clearInterruption()
+      if (!this.stopped && !this.buffering) this.clearStall()
+    } catch (error) {
+      if (this.stopped) return
+      if (roomHidden()) {
+        if (
+          error instanceof DOMException &&
+          ['NotAllowedError', 'SecurityError', 'NotSupportedError'].includes(error.name)
+        )
+          this.hiddenAttempt = 2
+        this.clearStall()
+      } else failed(this, '系统暂停了分段音频，请重新启用播放')
+    } finally {
+      this.resuming = false
+    }
+  }
+
   private clearStall(): void {
     clearTimeout(this.stallTimer)
     this.stallTimer = undefined
@@ -278,7 +368,7 @@ export class StreamVoice implements ScheduledVoice {
 
   get buffering(): boolean {
     const audio = this.options.asset.audio
-    return !this.started || audio.seeking || audio.readyState < 3
+    return !this.started || audio.paused || audio.seeking || audio.readyState < 3
   }
 
   expected(time: number): number {

@@ -1,4 +1,5 @@
 import { useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from 'react'
+import { nativeEdition } from '../../shared/edition.ts'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -26,7 +27,7 @@ import {
 } from 'lucide-react'
 import { STREAM_AUDIO_BYTES, STREAM_ROOM_BYTES } from '../../shared/media.ts'
 import { LIMITS, type BoardItem, type FileEntry } from '../../shared/protocol.ts'
-import { deviceTime, sizeText } from '../helpers.ts'
+import { deviceTime, sizeText, tvWebView } from '../helpers.ts'
 import { useRoom } from './context.ts'
 import { DeviceIcon, LiveDot, Tags, Tool } from './parts.tsx'
 import { EmptyArt, FeatureArt, NetworkArt } from './illustrations.tsx'
@@ -252,7 +253,7 @@ function Features() {
     {
       key: 'bluetooth',
       title: '蓝牙设备',
-      note: view.peer ? view.peer.name : '连接附近的蓝牙外设',
+      note: view.peer ? view.peer.name : nativeEdition ? '本机音箱与输出设置' : '连接附近的蓝牙外设',
       active: !!view.peer,
     },
   ] as const
@@ -315,11 +316,13 @@ export function Members({ audio = false }: { audio?: boolean }) {
                       : '未加入同播'
                     : member.listening
                       ? '已加入同播'
-                      : member.kind === 'desktop'
-                        ? '电脑'
-                        : member.kind === 'tablet'
-                          ? '平板'
-                          : '手机'}
+                      : me && tvWebView()
+                        ? '电视'
+                        : member.kind === 'desktop'
+                          ? '电脑'
+                          : member.kind === 'tablet'
+                            ? '平板'
+                            : '手机'}
                   {audio && ready && member.nextReadyFor ? ' · 下首已就绪' : null}
                 </small>
               </div>

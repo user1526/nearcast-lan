@@ -15,7 +15,7 @@ import { build } from 'esbuild'
 import WebSocket from 'ws'
 import { createNearcast } from '../server/app.ts'
 import { localIdentity } from '../server/local-tls.ts'
-import { lanIPs } from '../server/transport.ts'
+import { lanIPs, listenWeb } from '../server/transport.ts'
 import { VERSION, credentials, serverEvent, serverInfo } from '../shared/protocol.ts'
 
 const ips = lanIPs()
@@ -101,9 +101,7 @@ async function launch() {
     (error) => error.code === 1 && error.stderr.includes('--lan'),
   )
   const probe = createServer()
-  probe.listen(0, '127.0.0.1')
-  await once(probe, 'listening')
-  const { port } = probe.address()
+  const port = await listenWeb(probe, '127.0.0.1')
   await new Promise((resolve) => probe.close(resolve))
   const child = spawn(process.execPath, [entry, '--lan', '--local-https', '--port=' + port], {
     cwd: root,

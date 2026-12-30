@@ -2,9 +2,11 @@
 export const LIVE_RATE = 48_000
 export const LIVE_CHANNELS = 2
 export const LIVE_FRAME_MS = 40
+export const LIVE_BURST_FRAMES = 18
+export const LIVE_BURST_MS = (LIVE_BURST_FRAMES - 1) * LIVE_FRAME_MS
 export const LIVE_FRAMES = (LIVE_RATE * LIVE_FRAME_MS) / 1000
 export const LIVE_BYTES = LIVE_FRAMES * LIVE_CHANNELS * 2
-export const LIVE_LEAD_MS = 650
+export { LIVE_LEAD_MS, LIVE_HISTORY_MS, MUSIC_TARGET_MS } from './timing.ts'
 export const LIVE_PER_DEVICE = 3
 export const LIVE_ROOM_MAX = 8
 export const LIVE_HEADER = 52
@@ -16,12 +18,33 @@ export interface LiveSource {
   label: string
   source: LiveKind
   listeners: string[]
+  /** Local return and peers share one clock, independently of screen pairing. */
+  music?: true
+  /** Present only on hosts accepting explicit live.follow reports. */
+  followers?: string[]
+  centerMs?: 1000 | 3000 | 5000
 }
 export interface LiveFrame {
   id: string
   sequence: number
   playAt: number
   pcm: Uint8Array
+}
+
+/** Count connections once across a sender's tracks and omit its own returns. */
+export function liveAudience(sources: LiveSource[], localMember?: string) {
+  const listeners = new Set<string>()
+  const followers = new Set<string>()
+  let reported = sources.length > 0
+  for (const source of sources) {
+    if (!source.followers) reported = false
+    for (const id of source.listeners) {
+      if (id === source.ownerId || id === localMember) continue
+      listeners.add(id)
+      if (source.followers?.includes(id)) followers.add(id)
+    }
+  }
+  return { total: listeners.size, following: reported ? followers.size : undefined }
 }
 
 const signature = 0x4e434c31 // NCL1

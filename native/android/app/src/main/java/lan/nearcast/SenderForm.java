@@ -18,6 +18,8 @@ final class SenderForm {
     static final int INK=0xff19392f, GREEN=0xff11614d, GRAY=0xff506963, MINT=0xffe3f2eb;
     static final int WHOLE=1101, WINDOW=1102, AUDIO=1103, SILENT=1201, SEPARATE=1202, MIX=1203;
     final Activity activity;
+    private final RoomUi ui;
+    final SenderCodePad keypad;
     final ScrollView scroll;
     final LinearLayout body, cropBox, sourceBox;
     final EditText address, code, name;
@@ -26,11 +28,17 @@ final class SenderForm {
     final RadioButton silent, mixed;
     final CheckBox crop;
     final Button start, stop, choose;
+    final Button forgetSender;
+    final Spinner memory;
+    final MonitorControls monitor;
     final SeekBar[] sides = new SeekBar[4];
 
     SenderForm(Activity activity) {
         this.activity = activity;
+        ui = new RoomUi(activity);
         scroll = new ScrollView(activity);
+        scroll.setBackgroundColor(RoomUi.SURFACE);
+        if (Build.VERSION.SDK_INT >= 29) scroll.setForceDarkAllowed(false);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         if (Build.VERSION.SDK_INT >= 35) {
@@ -45,21 +53,35 @@ final class SenderForm {
         body.setPadding(dp(18),dp(18),dp(18),dp(30));
         scroll.addView(body);
         text(body,"邻享    /    NEARCAST",13,GREEN,true,0);
-        text(body,"分享这台手机",27,INK,true,4);
+        boolean television = "lan.nearcast.tv".equals(activity.getPackageName());
+        text(body,television ? "分享这台电视" : "分享这台手机",27,INK,true,4);
         status = text(body,"等待连接",15,GREEN,true,12);
         status.setBackground(shape(MINT));
         status.setPadding(dp(14),dp(11),dp(14),dp(11));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         stop = action(body,"停止共享",0xffa23a33,Color.WHITE);
         stop.setVisibility(View.GONE);
+        monitor = new MonitorControls(activity, card("本机同步"));
 
         LinearLayout pair = card("连接房间");
         address = input(pair,"房间地址","https://192.168.1.20:4777",InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,80);
-        name = input(pair,"设备名称","Android 手机",InputType.TYPE_CLASS_TEXT,24);
-        name.setText("Android 手机");
+        String sender = television ? "电视发送端" : "Android 手机";
+        name = input(pair,"设备名称",sender,InputType.TYPE_CLASS_TEXT,24);
+        name.setText(sender);
         code = input(pair,"主机配对码","6 位数字",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD,6);
         code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         code.setSaveEnabled(false);
+        keypad = television && Build.VERSION.SDK_INT >= 29 ? new SenderCodePad(activity, code) : null;
+        text(pair,(television ? "按确定打开数字盘。" : "") +
+            "新版 HTTPS 房间可留空沿用已记住的授权。首次配对请填写 6 位码并选择记住时长。",13,GRAY,false,8);
+        memory = new Spinner(activity);
+        memory.setContentDescription("发送端记住时长");
+        memory.setAdapter(ui.choices(new String[]{"仅本次配对","记住发送端 30 天","永久记住发送端"}));
+        memory.setMinimumHeight(dp(46));
+        ui.focusFrame(memory);
+        add(pair,memory,8);
+        forgetSender = action(pair,"取消记住发送端",MINT,GREEN);
+        text(pair,"仅在私人设备上选择永久。取消只撤销独立发送授权，房间授权请在连接设置中取消。",13,GRAY,false,6);
         address.setSaveEnabled(false);
         LinearLayout display = card("分享范围");
         mode = group(display);
@@ -71,6 +93,7 @@ final class SenderForm {
         crop.setText("裁掉画面边缘");
         crop.setTextColor(INK);
         crop.setMinHeight(dp(46));
+        ui.focusFrame(crop);
         add(display,crop,6);
         cropBox=column();
         add(display,cropBox,4);
@@ -82,6 +105,7 @@ final class SenderForm {
             slider.setContentDescription(label+"裁剪比例");
             slider.setMinHeight(dp(36));
             slider.setMax(40);
+            ui.focusFrame(slider);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar,int value,boolean fromUser) {
                     description.setText(label+"  "+value+"%");
@@ -119,7 +143,7 @@ final class SenderForm {
     void lockInputs(boolean locked) {
         for (int i=0;i<body.getChildCount();i++) {
             View child=body.getChildAt(i);
-            if(child instanceof LinearLayout) enableTree(child,!locked);
+            if(child instanceof LinearLayout && child != monitor.card) enableTree(child,!locked);
         }
         if(!locked) update();
     }
@@ -135,9 +159,9 @@ final class SenderForm {
         boolean onlyAudio = type == AUDIO;
         boolean single = type == WINDOW;
         instruction.setText(onlyAudio ?
-            "Android 仍会显示系统录制确认。此模式不创建共享画面。":
+            "Android 仍会请求录制授权，此模式不发送画面。锁屏可能结束授权，届时需手动重新开始。":
             single?"请在系统授权面板明确选定一个应用。若只有全屏选项，请取消。声音权限单独选择，不会自动跟随窗口。":
-            "会显示其他应用与通知。为防止泄露，锁屏即停止画面分享。");
+            "会显示其他应用与通知。邻享的房间页会被遮挡，锁屏即停止画面分享。");
         crop.setVisibility(onlyAudio?View.GONE:View.VISIBLE);
         cropBox.setVisibility(!onlyAudio && crop.isChecked()?View.VISIBLE:View.GONE);
         silent.setEnabled(!onlyAudio);
@@ -146,7 +170,9 @@ final class SenderForm {
         if (single && sound.getCheckedRadioButtonId()==MIX) sound.check(SILENT);
         sourceBox.setVisibility(sound.getCheckedRadioButtonId()==SEPARATE?View.VISIBLE:View.GONE);
         disabled.setText(sound.getCheckedRadioButtonId()==SILENT ?
-            "不申请录音权限。":"系统需要录音权限。仅采集允许录制的媒体或游戏声音，不使用麦克风。受保护的应用可能静音。");
+            "不申请录音权限。":"系统需要录音权限。仅采集允许录制的媒体或游戏声音，不使用麦克风。"
+            + "请保留源应用音量。来源静音或不允许采集时，邻享可能收不到声音，也无法单独消除原声。"
+            + "要只听同步声，可先停止原播放器，把可读取的音乐文件加入房间播放列表。影片文件请用「邻享观影」。");
     }
 
     int[] insets() {
@@ -178,7 +204,7 @@ final class SenderForm {
         card.setPadding(dp(17),dp(17),dp(17),dp(17));
         add(body,card,14);
         TextView title=text(card,heading,18,INK,true,0);
-        title.setAccessibilityHeading(true);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         return card;
     }
     private TextView text(LinearLayout parent,String label,int sp,int color,boolean bold,int margin) {
@@ -204,6 +230,7 @@ final class SenderForm {
         view.setHint(hint);
         view.setMinHeight(dp(48));
         view.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
+        ui.focusFrame(view);
         add(parent,view,0);
         return view;
     }
@@ -220,6 +247,7 @@ final class SenderForm {
         choice.setMinHeight(dp(46));
         choice.setTextColor(INK);
         choice.setTextSize(15);
+        ui.focusFrame(choice);
         group.addView(choice);
         return choice;
     }
@@ -230,7 +258,7 @@ final class SenderForm {
         button.setTextSize(16);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(dp(50));
-        button.setBackground(shape(color));
+        button.setBackground(ui.interactive(color,15));
         add(parent,button,12);
         return button;
     }

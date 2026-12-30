@@ -18,6 +18,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import QRCode from 'qrcode'
+import { nativeEdition } from '../../shared/edition.ts'
 import { LIMITS, VERSION, deviceName } from '../../shared/protocol.ts'
 import { type Layer, useRoom } from './context.ts'
 import { DeviceIcon, Hint, Modal, Tool } from './parts.tsx'
@@ -71,7 +72,13 @@ function InviteHelp({ address }: { address: string }) {
           event.currentTarget.querySelector('details')?.removeAttribute('open')
       }}
     >
-      <summary>{certificate ? '手机首次配置 HTTPS，点此查看步骤' : '手机打不开房间？'}</summary>
+      <summary>
+        {certificate
+          ? nativeEdition
+            ? '仅浏览器需要的证书安装步骤'
+            : '手机首次配置 HTTPS，点此查看步骤'
+          : '手机打不开房间？'}
+      </summary>
       {certificate && (
         <>
           <h4>1　把公开证书传到手机</h4>
@@ -88,7 +95,7 @@ function InviteHelp({ address }: { address: string }) {
             </div>
           </details>
           <h4>2　核对 SHA-256 指纹</h4>
-          <p>检查收到的证书与主机终端显示的指纹。来源不明或不匹配时，请勿安装。</p>
+          <p>在主机上用下方指纹核对收到的证书。来源不明或不匹配时，请勿安装。</p>
           <code className="fingerprint" dir="ltr">
             {certificate.fingerprint}
           </code>
@@ -114,7 +121,8 @@ function InviteHelp({ address }: { address: string }) {
       )}
       {!info.tls && (
         <p>
-          需要加密访问时，主机可使用默认启动器重启房间，或执行 npm run lan:https。重启会清空当前内容。
+          需要加密访问时，请先保存内容并关闭房间。Windows 版选择 HTTPS，Mac
+          版选择「创建局域网房间」，脚本版用默认启动器重启。
         </p>
       )}
       {certificate && (
@@ -154,9 +162,11 @@ function Invite() {
       ) : null}
       <p>
         {network
-          ? info.certificate
-            ? '手机连接同一 Wi-Fi。首次使用请先配置信任，以后用系统相机扫房间码，在 Safari 或 Chrome 输入配对码。'
-            : '用同一局域网内的设备扫码或访问下方地址，再输入配对码。'
+          ? nativeEdition && info.leafFingerprint
+            ? '打开新版邻享，输入下方房间地址。首次连接请在两台设备上核对证书校验码，确认一致后再输入配对码。'
+            : info.certificate
+              ? '手机连接同一 Wi-Fi。首次使用请先配置信任，以后用系统相机扫房间码，在 Safari 或 Chrome 输入配对码。'
+              : '用同一局域网内的设备扫码或访问下方地址，再输入配对码。'
           : info.lan
             ? info.tls
               ? '当前没有证书覆盖的局域网地址。' + renewal
@@ -174,8 +184,23 @@ function Invite() {
           刷新地址
         </button>
       )}
-      {network && info.certificate && <InviteHelp address={address} />}
-      {network && <QR address={address} />}
+      {network && nativeEdition && info.leafFingerprint && (
+        <section className="app-identity" aria-label="主机身份核对">
+          <h3>
+            <ShieldCheck size={18} /> 证书校验码
+          </h3>
+          <strong dir="ltr">
+            {info.leafFingerprint.replaceAll(':', '').slice(0, 12).match(/.{4}/g)?.join(' ')}
+          </strong>
+          <p>只在你信任的设备上确认。校验码不一致请取消。无需扫码或安装系统证书。</p>
+          <details>
+            <summary>查看完整证书指纹</summary>
+            <code dir="ltr">{info.leafFingerprint}</code>
+          </details>
+        </section>
+      )}
+      {network && info.certificate && !nativeEdition && <InviteHelp address={address} />}
+      {network && !nativeEdition && <QR address={address} />}
       {info.addresses.length > 1 && (
         <label>
           连接地址
@@ -210,14 +235,47 @@ function Invite() {
         </div>
       )}
       {network && !info.certificate && <InviteHelp address={address} />}
+      {network && nativeEdition && (
+        <details className="invite-help">
+          <summary>用浏览器加入</summary>
+          {info.certificate && <InviteHelp address={address} />}
+          <QR address={address} />
+        </details>
+      )}
+      {network && (
+        <details className="invite-speakers">
+          <summary>连接音箱、手机和电视</summary>
+          <p>
+            音箱不用扫码。在手机、电脑或电视的系统设置中连接音箱，再让这台设备加入房间。
+            {nativeEdition
+              ? '看电影时，在两部手机的「邻享观影」分别选左、右声道并加入收听。分享应用声音或播放列表时，在「音频同播」的「音箱组」里选声道。'
+              : '在「音频同播」的「音箱组」里选声道。'}
+          </p>
+          {(info.android || info.tv) && (
+            <p>在对应设备打开房间地址，或将下方安装包传到设备。安装后输入上面的地址和配对码。</p>
+          )}
+          {info.android && (
+            <a className="text-button" href="/nearcast-android.apk" download="Nearcast-Android.apk">
+              <Download size={16} />
+              下载手机 APK
+            </a>
+          )}
+          {info.tv && (
+            <a className="text-button" href="/nearcast-tv.apk" download="Nearcast-TV.apk">
+              <Download size={16} />
+              下载电视 APK
+            </a>
+          )}
+        </details>
+      )}
       {!info.lan && (
         <div className="local-invite">
           <a className="btn neutral" href={address} target="_blank" rel="noopener noreferrer">
             在新标签页配对
           </a>
           <p>
-            要让同网设备加入，请先保存内容，在启动服务的终端按 Ctrl+C，再运行 <code>npm run lan</code>
-            。重启会清空临时内容。
+            要让同网设备加入，请先保存内容并关闭房间。Windows 版选择局域网 HTTPS，Mac
+            版选择「创建局域网房间」，脚本版在终端按 Ctrl+C 后用默认启动器重新开房。重启会清空临时内容。
           </p>
         </div>
       )}
@@ -231,7 +289,7 @@ function Invite() {
           {room.locked ? '解锁房间' : '锁定房间'}
         </button>
       </div>
-      <small>更换配对码不会断开已连接设备。</small>
+      <small>更换配对码会撤销所有设备的自动加入权限，已连接设备保持在线。</small>
     </div>
   )
 }
@@ -325,7 +383,7 @@ export function DialogLayer({ layer, close }: { layer: Layer; close: () => void 
     case 'leave':
       return confirm(
         '退出共享空间？',
-        '本机将断开媒体和蓝牙连接。已分享的内容按原保留时间清理。',
+        '本机将断开媒体和蓝牙连接，并取消记住此设备。已分享的内容按原保留时间清理。',
         () => client.leave(),
         '退出空间',
       )
@@ -398,6 +456,20 @@ function Capability({
 export function SettingsPage() {
   const { client, info, room, self, view, selectedAddress, open } = useRoom()
   const clock = view.clock
+  const [changing, setChanging] = useState(false)
+  useEffect(() => {
+    if (!self.host && info.deviceMemory) void client.run(() => client.refreshInfo())
+  }, [client, self.host, info.deviceMemory])
+  async function changeMemory(permanent?: boolean) {
+    if (changing) return
+    setChanging(true)
+    try {
+      if (info.remembered && permanent === undefined) await client.forgetDevice()
+      else await client.rememberDevice(permanent)
+    } finally {
+      setChanging(false)
+    }
+  }
   return (
     <div className="settings-grid">
       <div className="stack">
@@ -414,6 +486,41 @@ export function SettingsPage() {
             <Tool icon={PencilLine} label="编辑名称" onClick={() => open({ kind: 'name' })} />
           </div>
           <InfoRow label="当前身份">{self.host ? '本机管理员' : '已配对设备'}</InfoRow>
+          {nativeEdition && self.host && info.deviceStorageFailed && (
+            <p role="alert">无法写入设备授权。请修复主机存储权限，重启前重新换码以清除旧授权。</p>
+          )}
+          {!self.host && info.deviceMemory && (
+            <InfoRow
+              label={
+                info.remembered && nativeEdition && info.canRememberPermanently
+                  ? info.permanent
+                    ? '已永久记住'
+                    : '已记住 30 天'
+                  : info.remembered
+                    ? '已记住此设备'
+                    : info.deviceMemory === 'month'
+                      ? '自动加入 30 天'
+                      : '本次开房自动加入'
+              }
+            >
+              <button
+                className="text-button"
+                disabled={changing}
+                onClick={() => void client.run(() => changeMemory())}
+              >
+                {info.remembered ? '取消记住' : '记住此设备'}
+              </button>
+              {nativeEdition && info.canRememberPermanently && info.tls && (
+                <button
+                  className="text-button"
+                  disabled={changing}
+                  onClick={() => void client.run(() => changeMemory(!info.permanent))}
+                >
+                  {info.permanent ? '改为 30 天' : info.remembered ? '改为永久' : '永久记住'}
+                </button>
+              )}
+            </InfoRow>
+          )}
           <InfoRow label="访问范围">{info.lan ? '局域网' : '仅本机'}</InfoRow>
           <InfoRow label="房间地址">
             {self.host && info.lan && !info.addresses.length
@@ -516,7 +623,11 @@ export function SettingsPage() {
           <p>
             文字和普通文件保存在主机内存，分段音频使用临时磁盘空间。所有已配对设备都能读取，请勿分享敏感内容。
           </p>
-          <p>接口令牌仅限本次页面会话。设备名称、音量和延迟设置会保存在本机浏览器。</p>
+          <p>
+            {nativeEdition
+              ? '只在私人设备上选择永久记住。退出空间、取消记住、主机换码或移出设备会撤销授权。清除应用数据或主机身份变更后需重新配对。'
+              : '会话令牌保存在当前标签页。记住设备使用独立的浏览器凭据，退出空间会撤销授权。设备名称、音量和延迟设置保存在本机。'}
+          </p>
           {info.certificate && location.protocol === 'http:' && (
             <p>控制台使用本机回环地址。其他设备通过上方的 HTTPS 房间地址加入。</p>
           )}

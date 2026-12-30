@@ -1,7 +1,35 @@
 import { networkInterfaces } from 'node:os'
-import { isIPv4 } from 'node:net'
+import { isIPv4, type Server } from 'node:net'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { RoomError } from './errors.ts'
+
+// https://fetch.spec.whatwg.org/#port-blocking (unprivileged ports).
+// Some Windows dynamic ranges start at 1024, including on phone enrollment.
+const blockedPorts = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679,
+  6697, 10080,
+])
+
+export async function listenWeb(server: Server, host: string, port = 0): Promise<number> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+    const address = server.address()
+    if (
+      address &&
+      typeof address !== 'string' &&
+      (port || (address.port >= 1024 && !blockedPorts.has(address.port)))
+    )
+      return address.port
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+  throw new Error('无法获得可供浏览器访问的服务端口')
+}
 
 export function privateV4(ip: string): boolean {
   return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip)

@@ -1,20 +1,45 @@
 plugins { id 'com.android.application' }
 
+def nativeVersion = System.getenv('NEARCAST_NATIVE_VERSION') ?: '0.7.0'
+if (!(nativeVersion in ['0.4.0', '0.5.0', '0.6.0', '0.7.0'])) throw new GradleException('不支持的 Android 客户端版本')
+def webRoot = rootProject.file(nativeVersion == '0.4.0' ? '../../dist' : '../../artifacts/native-' + nativeVersion.substring(0,3) + '/dist')
+def bundled = ['index.html', 'app.js', 'app.css', 'mark.svg', 'receiver-processor.js', 'live-processor.js']
+def clientAssets = layout.buildDirectory.dir('generated/roomAssets')
+def copyClient = tasks.register('copyNearcastClient', Sync) {
+    from webRoot
+    include bundled
+    into clientAssets.get().dir('room')
+    doFirst {
+        bundled.each { if (!new File(webRoot, it).isFile()) throw new GradleException('缺少原生页面 ' + it) }
+    }
+}
+
 android {
     namespace 'lan.nearcast'
     compileSdk 35
+    sourceSets.main.assets.srcDir(clientAssets)
     defaultConfig {
         applicationId 'lan.nearcast'
-        minSdk 29
+        minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '0.3.0'
+        versionCode nativeVersion.tokenize('.')[1].toInteger()
+        versionName nativeVersion
+    }
+    flavorDimensions += 'device'
+    productFlavors {
+        phone { dimension 'device' }
+        tv {
+            dimension 'device'
+            applicationIdSuffix '.tv'
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
 }
+
+tasks.named('preBuild') { dependsOn copyClient }
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

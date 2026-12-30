@@ -1,5 +1,22 @@
 # 邻享的集成验证与发布检查
 
+**0.7.0** 的阶段测试、复现命令和真机验收清单见 [0.7 验证记录](native-0.7-qa.md)。原生客户端的历史记录见 [0.6](native-0.6-qa.md) 和 [0.5](native-0.5-qa.md)。
+
+> **旧版归档**　以下保留旧版原文。“本次”及各项测试数量、包名、操作步骤和测量值仅对应当时的版本，不能据此判断 0.7.0 的验收状态。
+
+## 本次调整的验收范围
+
+本次 Windows 验收中，`npm run verify` 通过 265 项 Node 测试以及浏览器、无障碍和解压启动检查。另用实际 Windows HTTPS 启动脚本验证 17 段测试音频的加密上传、独立读取、同播、暂停与主机和浏览器重启后的设备授权。44.1、48、96 kHz 混合输出回归中，扣除手动补偿后两次三端切点的极差分别为 7.04、6.09 ms。故意让第三端迟到时，另外两端的切点相差 3.26 ms。这是一轮软件测量，不能作为真机出声误差上限。
+
+- `npm run test:device` 覆盖 320 像素 Android 浏览器布局、四个调节按钮、跨页面设置隔离、同浏览器免配对、已登录后记住或取消、短会话续期和手机媒体控制。它在静音 Chrome 页面上检查实际混音电平，覆盖无声会话输入循环、暂停与恢复、隐藏事件、浏览器上下文中断以及主线程停顿后的恢复。
+- `node --test tests/device.test.ts` 覆盖设备授权有效期、重启、锁房、换码、退出、移出与在线会话限制。`npm run test:tls` 另核对安全 Cookie 和 HTTPS 会话续期，Windows 使用系统自带的 Windows PowerShell 和 .NET 在内存中创建一次性测试证书。
+- `npm run test:live` 验证双路来源、发送端主动同播、时钟偏差、独立音量、网络重连与缓存。十分钟双端模拟还检查了快慢声卡以及一次到达 10 帧的网络抖动，每端处理 15,000 帧。另测首次和播放中积压 18 帧，以及发送声卡偏快、偏慢 200 ppm 时的时间戳连续性。短时断线期间实测两路接收电平，重连后再检查订阅和补帧。另跑 `npm run test:playlist -- --mixed-output` 检查 44.1、48 和 96 kHz 输出的切点。投屏的 12 个步进按钮、隐藏后继续收听和 7 秒组合上限由 `npm run test:screen-sync` 检查。
+- 本机测试使用 Windows 上的 Chrome。Windows 版测试 WebKit 缺少 Web Audio 接口，不能验证该环境中的音频。同页下方的旧版本记录仅作历史参考。浏览器事件模拟不能等同于 Android 真机锁屏，也无法测出实际扬声器和蓝牙链路的声学偏差。
+
+真机验收时，用 Android Chrome 和电脑进入同一房间，分别检查播放列表、应用声音和投屏直连音轨。每一路确认出声后锁屏超过两分钟。在锁屏媒体控制中暂停并继续，核对电脑端播放未停。接听电话再返回，检查手机能否跟上当前进度。最后先关闭浏览器标签页并重开，再选择主动退出并重开，对比设备记忆是否按预期撤销。
+
+运行包生成后可单独执行 `npm run test:device-https`。它会用主机自己的私网地址运行临时 HTTPS 房间和隔离的 Chrome 手机配置，首次配对后关闭浏览器和主机，再重开两个进程，最后取消记住并复查登录页。测试单独用 Node 校验 TLS 证书链和地址，浏览器用于检查页面、WSS 与 Cookie，不安装系统证书。
+
 ## 快速复现
 
 使用 Node.js 24，在仓库根目录执行。第一次检出时先用 `npm ci` 按锁文件安装依赖。
@@ -8,9 +25,10 @@
 npm run check
 npm run test:tls
 npm run test:e2e
+npm run test:device
 ```
 
-`check` 包含严格类型检查、生产构建及 Node 测试。TLS 专项要求支持 `-addext` 的 `openssl` 与 `/dev/stdout`，Windows 请使用具备这些条件的 POSIX 环境。浏览器验收单独运行，具体浏览器准备方法见[启动文档](../README.md)。只复查跨模块契约和房间服务时，可执行以下命令。
+`check` 包含严格类型检查、生产构建及 Node 测试。TLS 专项在 Windows 使用 Windows PowerShell 和 .NET Framework，其他环境要求支持 `-addext` 的 `openssl` 与 `/dev/stdout`。浏览器验收单独运行，具体浏览器准备方法见[启动文档](../README.md)。只复查跨模块契约和房间服务时，可执行以下命令。
 
 ```sh
 node --test tests/integration*.test.ts
@@ -25,7 +43,7 @@ npm run package
 npm run test:source -- --full
 ```
 
-私网手机验收在本机上单独启用，需有可用的私网 IPv4、OpenSSL 或 LibreSSL、Playwright WebKit 和 Chrome。运行过程只在本机启动临时服务。命令 `npm run test:phone-https` 核对两种证书获取方式，另在正常宽度与 320 像素宽度各跑一次首次配置界面的可访问性检查。可加 `-- --screens` 输出已遮盖指纹的截图。
+私网手机验收在本机上单独启用，需有可用的私网 IPv4、内建证书所需的系统工具、Playwright WebKit 和 Chrome。运行过程只在本机启动临时服务。命令 `npm run test:phone-https` 核对两种证书获取方式，另在正常宽度与 320 像素宽度各跑一次首次配置界面的可访问性检查。可加 `-- --screens` 输出已遮盖指纹的截图。
 
 ## 专项测试命令
 
@@ -135,7 +153,7 @@ npm run test:source -- --full
 | 三端交互   | [browser.mjs](../tests/browser.mjs)                          | Chrome 159 和 Edge 158 分别跑通。三个独立会话，8 种视口宽度从 320 到 1440，覆盖 6 个页面。配对、收发、文件逐字节比对、断线恢复、换码、锁房和移出均通过                                              |
 | 画面与声音 | `npm run test:e2e`、`npm run test:audio -- --repeat`         | 动态画布取代系统采集，两个 WebRTC 接收端都解码出预期像素，另验 JPEG 中转与停止清理。静音 WAV 在三个隔离时钟下执行播放、晚加入和暂停恢复，详见[音频实验](audio.md)                                   |
 | 播放列表   | [playlist-browser.mjs](../tests/playlist-browser.mjs)        | 真实渲染检查三端两次切歌、自动与手动重试、复用延迟的下载、未及时解码时追赶、循环和清空不删文件                                                                                                      |
-| 投屏校准   | [screen-sync.mjs](../tests/screen-sync.mjs)                  | 检查帧排队时长与延迟前后音频波形对应关系。公共缓冲、单独补偿与 5500 毫秒组合上限均有覆盖                                                                                                            |
+| 投屏校准   | [screen-sync.mjs](../tests/screen-sync.mjs)                  | 检查帧排队时长与延迟前后音频波形对应关系。公共缓冲、单独补偿与 7000 毫秒组合上限均有覆盖                                                                                                            |
 | 蓝牙       | `npm run test:bluetooth`                                     | Chrome 原生 Web Bluetooth 连接模拟 BLE 无线电。验证 82%、37% 电量、电量不可读、主动断开和设备掉线。未接触实体外设                                                                                   |
 | 跨浏览器   | `npm run test:webkit`                                        | Chrome 主机与移动尺寸 WebKit 27.2 双向传文字、同播预载和自动切歌、暂停、画面中转、历史记录和蓝牙能力提示通过。没有使用实体 iPhone                                                                   |
 | 可访问性   | `npm run test:a11y`                                          | axe-core 对 17 组页面与弹窗运行 WCAG 2.0/2.1 A 和 AA 自动检查，未报告违规项。另测键盘打开和关闭弹窗后的焦点恢复。读屏器与真实辅助设备仍需人工体验                                                   |

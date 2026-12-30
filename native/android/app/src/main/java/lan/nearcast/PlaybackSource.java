@@ -17,11 +17,15 @@ final class PlaybackSource implements AutoCloseable {
     private final AudioRecord record;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread reader;
+    private final CaptureSignal signal = new CaptureSignal();
+    private final Runnable changed;
 
     @SuppressLint("MissingPermission") // MainActivity obtains RECORD_AUDIO before requesting projection.
-    PlaybackSource(LiveTrack track, MediaProjection projection, RoomLink room) {
+    PlaybackSource(LiveTrack track, MediaProjection projection, RoomLink room, Runnable changed) {
+        if (track.uid == Process.myUid()) throw new IllegalArgumentException("禁止采集邻享自己的声音");
         this.track = track;
         this.room = room;
+        this.changed = changed;
         AudioPlaybackCaptureConfiguration.Builder filter =
             new AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -52,6 +56,7 @@ final class PlaybackSource implements AutoCloseable {
     }
 
     boolean owns(LiveTrack track) { return this.track == track; }
+    boolean quiet() { return signal.quiet(); }
 
     private void pump() {
         try {
@@ -69,6 +74,7 @@ final class PlaybackSource implements AutoCloseable {
                 position += count;
                 if (position == packet.length) {
                     room.audio(track, packet);
+                    if (signal.accept(packet)) changed.run();
                     position = 0;
                 }
             }

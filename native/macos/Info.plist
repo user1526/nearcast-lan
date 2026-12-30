@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleDisplayName</key><string>邻享</string>
+  <key>CFBundleName</key><string>Nearcast</string>
+  <key>CFBundleExecutable</key><string>Nearcast</string>
+  <key>CFBundleIconFile</key><string>Nearcast.icns</string>
+  <key>CFBundleIdentifier</key><string>lan.nearcast.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.7.0</string>
+  <key>CFBundleVersion</key><string>700</string>
+  <key>LSMinimumSystemVersion</key><string>13.5</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>在同一局域网创建或加入邻享房间，与经你确认的设备同步播放声音、分享内容。</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>仅在你选定应用并确认后，采集该应用正在播放的声音，与房间设备分享或同步播放。不会采集麦克风。</string>
+</dict>
+</plist>

@@ -59,9 +59,18 @@ try {
       work,
       '-cp',
       jars.join(delimiter),
-      ...['RoomAddress', 'LiveTrack', 'ShareSpec', 'RoomLink'].map((name) =>
-        join(native, 'app/src/main/java/lan/nearcast', name + '.java'),
-      ),
+      ...[
+        'RoomAddress',
+        'RoomTls',
+        'DeviceCookie',
+        'LiveTrack',
+        'ShareSpec',
+        'RoomLink',
+        'PcmMixer',
+        'MonitorTimeline',
+        'PreviewTimeline',
+      ].map((name) => join(native, 'app/src/main/java/lan/nearcast', name + '.java')),
+      join(native, 'tests/MonitorChecks.java'),
       join(native, 'tests/TransportChecks.java'),
     ],
     { stdio: 'inherit' },
@@ -166,10 +175,14 @@ try {
       }
       const entries = [...received]
       if (entries.length !== 2 || entries.some(([, item]) => item.count < 10)) return
-      if (!removed) {
+      if (!removed && stdout.includes('MONITOR_READY')) {
         removed = true
         send({ type: 'live.stop', id: entries[0][0] })
-      } else if (stdout.includes('TRACK_STOPPED') && entries[1][1].count >= 18) {
+      } else if (
+        stdout.includes('MONITOR_SINGLE') &&
+        stdout.includes('TRACK_STOPPED') &&
+        entries[1][1].count >= 18
+      ) {
         stopped = true
         send({ type: 'screen.stop' })
       }
@@ -186,9 +199,12 @@ try {
       }),
     ])
     assert.equal((await exited)[0], 0)
+    assert.ok(stdout.includes('ANDROID_MONITOR_TIMELINE_OK'))
     assert.ok(stdout.includes('ANDROID_LINK_OK'))
     assert.ok(image && removed && stopped)
-    console.log('PASS · Android JVM 真实 HTTP / WebSocket、JPEG、独立 PCM、主机停一路及停止屏幕回收')
+    console.log(
+      'PASS · Android JVM 真实 HTTP / WebSocket、JPEG、独立 PCM、本机回听与校时、停一路及停投回收',
+    )
   } finally {
     clearInterval(timer)
     clearTimeout(fail)

@@ -13,6 +13,9 @@ import {
 export interface TransferPort {
   info(): Promise<ServerInfo>
   join(identity: JoinRequest): Promise<Credentials>
+  restoreDevice?(identity: Pick<JoinRequest, 'name' | 'kind'>): Promise<Credentials>
+  rememberDevice?(token: string, permanent?: boolean): Promise<void>
+  forgetDevice?(): Promise<void>
   upload(
     token: string,
     file: File,
@@ -176,6 +179,39 @@ export const httpTransfer: TransferPort = {
       }),
     )
     return credentials.parse(await response.json())
+  },
+  async restoreDevice(identity) {
+    const response = await requireOK(
+      await fetch('/api/device', {
+        method: 'POST',
+        redirect: 'error',
+        headers: { ...requestHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(identity),
+        signal: requestDeadline(8000),
+      }),
+    )
+    return credentials.parse(await response.json())
+  },
+  async rememberDevice(token, permanent = false) {
+    await requireOK(
+      await fetch('/api/device/remember' + (permanent ? '?permanent=1' : ''), {
+        method: 'POST',
+        redirect: 'error',
+        headers: requestHeaders(token),
+        signal: requestDeadline(8000),
+      }),
+    )
+  },
+  async forgetDevice() {
+    await requireOK(
+      await fetch('/api/device', {
+        method: 'DELETE',
+        redirect: 'error',
+        keepalive: true,
+        headers: requestHeaders(),
+        signal: requestDeadline(8000),
+      }),
+    )
   },
   upload(token, file, progress, signal) {
     return new Promise((resolve, reject) => {

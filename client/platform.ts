@@ -29,7 +29,7 @@ export type AudioRenderer = Pick<
   | 'supportsOutputSelection'
   | 'selectOutput'
   | 'useDefaultOutput'
-> & { retryPreload?(): void }
+> & { retryPreload?(): void; wake?(): void }
 export type ScreenSession = Pick<
   ScreenLink,
   'start' | 'watch' | 'receive' | 'removePeer' | 'stop' | 'dispose' | 'canCapture' | 'canWatch'

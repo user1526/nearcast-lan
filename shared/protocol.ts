@@ -1,6 +1,9 @@
 import * as z from 'zod'
+import { cinemaCommands, cinemaState } from './cinema.ts'
+import { volumeCommands, volumeState } from './room-volume.ts'
+import { SPEAKER_ROLES, type SpeakerState } from './speakers.ts'
 import type { AudioTimeline, AudioTrack, LoopMode, ScreenSignal } from './media.ts'
-import { LIVE_ROOM_MAX, type LiveSource } from './live.ts'
+import { LIVE_HISTORY_MS, LIVE_ROOM_MAX, type LiveSource } from './live.ts'
 import { STREAM_AUDIO_MS } from './media.ts'
 
 export const VERSION = 3
@@ -59,14 +62,23 @@ const signal = z.discriminatedUnion('kind', [
     })
     .strict(),
 ]) satisfies z.ZodType<ScreenSignal>
+export const restoreRequest = z.object({ name, kind }).strict()
 export const joinRequest = z
-  .object({ name, kind, code: z.string().regex(/^\d{6}$/), host: z.boolean().optional() })
+  .object({
+    name,
+    kind,
+    code: z.string().regex(/^\d{6}$/),
+    host: z.boolean().optional(),
+    remember: z.boolean().optional(),
+    permanent: z.literal(true).optional(),
+  })
   .strict()
 export type JoinRequest = z.infer<typeof joinRequest>
 export const credentials = z.object({ id, token })
 export type Credentials = z.infer<typeof credentials>
 export const serverInfo = z.object({
   version: z.literal(VERSION),
+  roomId: id.optional(),
   local: z.boolean(),
   tls: z.boolean(),
   lan: z.boolean(),
@@ -74,6 +86,8 @@ export const serverInfo = z.object({
   /** Host-only signal. Some private interface is outside the active certificate. */
   uncoveredAddress: z.boolean().optional(),
   android: z.boolean().optional(),
+  tv: z.boolean().optional(),
+  speakers: z.boolean().optional(),
   certificate: z
     .object({
       port: z.number().int().min(1).max(65535),
@@ -83,6 +97,20 @@ export const serverInfo = z.object({
     .optional(),
   code: z.string().optional(),
   locked: z.boolean(),
+  deviceMemory: z.enum(['room', 'month']).optional(),
+  remembered: z.boolean().optional(),
+  nativeSync: z.boolean().optional(),
+  musicSync: z.boolean().optional(),
+  macMusic: z.boolean().optional(),
+  cinema: z.boolean().optional(),
+  canRememberPermanently: z.boolean().optional(),
+  deviceStorageFailed: z.boolean().optional(),
+  permanent: z.boolean().optional(),
+  leafFingerprint: z
+    .string()
+    .regex(/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/)
+    .optional(),
+  publicOrigin: z.string().max(100).optional(),
 })
 export type ServerInfo = z.infer<typeof serverInfo>
 export const hello = z
@@ -90,17 +118,54 @@ export const hello = z
   .strict()
 const streamId = id.refine((value) => value === value.toLowerCase())
 const liveKind = z.enum(['tab', 'app', 'system'])
+const centerMs = z.union([z.literal(1000), z.literal(3000), z.literal(5000)])
 const liveSource = z.object({
   id: streamId,
   ownerId: id,
   label: name,
   source: liveKind,
+  music: z.literal(true).optional(),
+  centerMs: centerMs.optional(),
   listeners: z.array(id).max(LIMITS.members),
+  followers: z.array(id).max(LIMITS.members).optional(),
 }) satisfies z.ZodType<LiveSource>
+const role = z.enum(SPEAKER_ROLES)
+const speaker = z.object({
+  role,
+  allowHost: z.boolean(),
+  assigned: role.optional(),
+}) satisfies z.ZodType<SpeakerState>
 export const command = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('live.publish'), id: streamId, label: name, source: liveKind }).strict(),
+  ...cinemaCommands,
+  ...volumeCommands,
+  z.object({ type: z.literal('speaker.configure'), role, allowHost: z.boolean() }).strict(),
+  z.object({ type: z.literal('speaker.assign'), id, role: role.nullable() }).strict(),
+  z
+    .object({
+      type: z.literal('live.publish'),
+      id: streamId,
+      label: name,
+      source: liveKind,
+      music: z.literal(true).optional(),
+      centerMs: centerMs.optional(),
+    })
+    .strict(),
+  z
+    .object({ type: z.literal('sync.window'), scope: z.enum(['screen', 'live', 'both']), centerMs })
+    .strict(),
   z.object({ type: z.literal('live.stop'), id: streamId }).strict(),
-  z.object({ type: z.literal('live.listen'), id: streamId, enabled: z.boolean() }).strict(),
+  z
+    .object({ type: z.literal('live.follow'), centerMs, ids: z.array(streamId).max(LIVE_ROOM_MAX) })
+    .strict(),
+  z
+    .object({
+      type: z.literal('live.listen'),
+      id: streamId,
+      enabled: z.boolean(),
+      bufferMs: z.number().int().min(0).max(LIVE_HISTORY_MS).optional(),
+      monitor: z.literal(true).optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('clock.ping'), sentAt: ms }).strict(),
   z.object({ type: z.literal('member.rename'), name }).strict(),
   z.object({ type: z.literal('session.leave') }).strict(),
@@ -112,13 +177,20 @@ export const command = z.discriminatedUnion('type', [
   z.object({ type: z.literal('room.rotate') }).strict(),
   z.object({ type: z.literal('room.lock'), locked: z.boolean() }).strict(),
   z.object({ type: z.literal('room.kick'), id }).strict(),
-  z.object({ type: z.literal('screen.start'), mode: z.enum(['direct', 'relay']).optional() }).strict(),
+  z
+    .object({
+      type: z.literal('screen.start'),
+      mode: z.enum(['direct', 'relay']).optional(),
+      centerMs: centerMs.optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('screen.stop') }).strict(),
   z.object({ type: z.literal('screen.signal'), to: id, signal }).strict(),
   z
     .object({
       type: z.literal('audio.status'),
       listening: z.boolean(),
+      startLeadMs: z.number().int().min(400).max(7000).optional(),
       readyFor: id.nullable(),
       nextReadyFor: id.nullable().optional(),
     })
@@ -159,6 +231,8 @@ const member = z.object({
   id,
   name,
   kind,
+  speaker: speaker.optional(),
+  volume: volumeState.optional(),
   host: z.boolean(),
   listening: z.boolean(),
   readyFor: id.nullable(),
@@ -194,9 +268,11 @@ const audio = z.object({
 }) satisfies z.ZodType<AudioTimeline>
 export const roomState = z.object({
   members: z.array(member),
+  cinema: cinemaState.optional(),
   live: z.array(liveSource).max(LIVE_ROOM_MAX).optional(),
   items: z.array(item),
   screenOwnerId: id.nullable(),
+  screenCenter: centerMs.optional(),
   relayId: id.nullable().default(null),
   audio,
   locked: z.boolean(),

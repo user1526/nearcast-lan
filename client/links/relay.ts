@@ -1,5 +1,8 @@
 import { ensureActive } from '../cancel.ts'
+import { observeVisibility, roomHidden } from '../visibility.ts'
 import { MAX_FRAME_BYTES } from '../../shared/media.ts'
+import { RELAY_VIDEO_MAX } from '../../shared/timing.ts'
+import { nativeEdition } from '../../shared/edition.ts'
 import { fitScreenFrame, isScreenJpeg } from '../../shared/jpeg.ts'
 
 const INTERVAL_MS = 200
@@ -29,6 +32,7 @@ interface RelaySession {
   queue: Array<{ at: number; bytes: Uint8Array<ArrayBuffer> }>
   displayTimer?: ReturnType<typeof setTimeout>
   pendingUrl?: string
+  displayedAt?: number
   url?: string
   seq: number
   lastFrame: number
@@ -105,10 +109,11 @@ export async function compressPicture(canvas: HTMLCanvasElement, signal: AbortSi
 export class FrameRelay {
   readonly #options: RelayOptions
   #active: RelaySession | null = null
+  #endVisibility?: () => void
   #disposed = false
-  #delay = 0
+  #delay = nativeEdition ? 3000 : 0
   setDelay(ms: number) {
-    this.#delay = Number.isFinite(ms) ? Math.max(0, Math.min(ms, 6200)) : 0
+    this.#delay = Number.isFinite(ms) ? Math.max(0, Math.min(ms, RELAY_VIDEO_MAX)) : 0
     const active = this.#active
     if (active && !active.sender)
       void this.#drain(active).catch(() => this.#fail(active, '浏览器无法展示中转画面。'))
@@ -158,7 +163,45 @@ export class FrameRelay {
         return
       }
     }
+    if (
+      !stream &&
+      !still &&
+      typeof document !== 'undefined' &&
+      typeof document.addEventListener === 'function'
+    ) {
+      this.#endVisibility = observeVisibility(() => this.#visibility())
+      if (roomHidden()) return
+    }
     void this.#tick(session)
+  }
+
+  #visibility() {
+    const session = this.#active
+    if (!session || session.sender || session.still) return
+    if (!roomHidden()) {
+      session.lastFrame = performance.now()
+      void this.#tick(session)
+      return
+    }
+    // Discard compressed history and pending work without tearing down
+    // companion audio. An in-flight decoder cannot publish into the new session.
+    this.#active = {
+      id: session.id,
+      url: session.url,
+      controller: new AbortController(),
+      queue: [],
+      seq: 0,
+      failures: 0,
+      lastFrame: 0,
+    }
+    session.controller.abort()
+    clearTimeout(session.timer)
+    clearTimeout(session.displayTimer)
+    session.queue = []
+    if (session.pendingUrl) {
+      URL.revokeObjectURL(session.pendingUrl)
+      session.pendingUrl = undefined
+    }
   }
 
   async #tick(session: RelaySession): Promise<void> {
@@ -234,11 +277,14 @@ export class FrameRelay {
       if (!isScreenJpeg(bytes)) throw new FrameError('主机返回了无效的 JPEG 画面。')
       const now = this.#options.now?.() ?? Date.now()
       const stamp = Number(response.headers.get('X-Frame-Time'))
-      const at = Number.isFinite(stamp) && Math.abs(stamp - now) <= 6000 ? stamp : now
+      const at =
+        Number.isFinite(stamp) && Math.abs(stamp - now) <= (nativeEdition ? RELAY_VIDEO_MAX : 6000)
+          ? stamp
+          : now
       session.seq = seq
       session.queue.push({ at, bytes })
-      // Compressed JPEGs only. Even at 6.2 seconds the queue is bounded at 16 MiB.
-      if (session.queue.length > 32) session.queue.shift()
+      // Compressed JPEGs only, at most five frames per second plus one in flight.
+      if (session.queue.length > Math.ceil(RELAY_VIDEO_MAX / 200) + 1) session.queue.shift()
       await this.#drain(session)
       return true
     } finally {
@@ -262,9 +308,24 @@ export class FrameRelay {
       return
     }
     // If a user reduces the delay, skip straight to the newest eligible frame.
-    let next = session.queue.shift()!
-    while (session.queue[0] && (session.queue[0].at <= due || !this.#delay))
-      next = session.queue.shift()!
+    let next = head
+    if (nativeEdition) {
+      const future = session.queue.findIndex((frame) => frame.at > due && this.#delay > 0)
+      next = session.queue[(future < 0 ? session.queue.length : future) - 1]!
+      // Retain compressed frames (including those already visible) for manual seeks.
+      if (session.displayedAt === next.at) {
+        if (future > 0)
+          session.displayTimer = setTimeout(
+            () => void this.#drain(session).catch(() => this.#fail(session, '无法展示中转画面。')),
+            Math.min(RELAY_VIDEO_MAX, Math.max(1, session.queue[future]!.at - due)),
+          )
+        return
+      }
+    } else {
+      session.queue.shift()
+      while (session.queue[0] && (session.queue[0].at <= due || !this.#delay))
+        next = session.queue.shift()!
+    }
     const url = (session.pendingUrl = URL.createObjectURL(
       new Blob([next.bytes], { type: 'image/jpeg' }),
     ))
@@ -274,6 +335,7 @@ export class FrameRelay {
       await image.decode()
       if (session !== this.#active) return
       const old = session.url
+      session.displayedAt = next.at
       session.pendingUrl = undefined
       session.url = url
       this.#options.onFrame(url)
@@ -296,6 +358,8 @@ export class FrameRelay {
   }
 
   stop(): void {
+    this.#endVisibility?.()
+    this.#endVisibility = undefined
     const session = this.#active
     if (!session) return
     this.#active = null
@@ -303,7 +367,7 @@ export class FrameRelay {
     clearTimeout(session.timer)
     clearTimeout(session.displayTimer)
     session.queue = []
-    this.#delay = 0
+    this.#delay = nativeEdition ? 3000 : 0
     if (session.sender) {
       const { video, canvas } = session.sender
       video.pause()

@@ -1,0 +1,588 @@
+/* A television typically has a 960 × 540 CSS viewport, including on a 1080p panel. */
+html.nearcast-tv {
+  font-size: clamp(14px, 1.57vw, 62px);
+  --side: 12.2rem;
+  --gap: 1rem;
+  --pad: 1.15rem;
+  --radius: 1rem;
+  --tv-guide: 3.25rem;
+  --tv-dark: #0b2521;
+  --tv-mint: #9af3ce;
+  --muted: #455d55;
+  --sub: #4e655e;
+  background: #f1f5f3;
+  scroll-padding-block: 1.15rem calc(var(--tv-guide) + 1rem);
+}
+.nearcast-tv :focus {
+  outline: 0.22rem solid #007c58 !important;
+  outline-offset: 0.13rem;
+  box-shadow: 0 0 0 0.45rem #cef3df !important;
+  z-index: 1;
+}
+.nearcast-tv :is(.sidebar, .tv-pad, .pair-card, .video-tools) :focus {
+  outline-color: #fff !important;
+  box-shadow: 0 0 0 0.45rem #20966d !important;
+}
+.nearcast-tv :is(.tool, .text-button, .segments button, .file-pick, summary):focus {
+  border-radius: 0.38rem;
+  color: #073729;
+  background: #c4f5de;
+}
+.nearcast-tv .danger:focus {
+  color: #9b302d;
+  background: #ffe5e2;
+}
+.nearcast-tv [data-tv-edit]:focus {
+  outline-color: #ab6202 !important;
+  box-shadow: 0 0 0 0.45rem #ffe4b1 !important;
+}
+.nearcast-tv .tv-guide {
+  position: fixed;
+  z-index: 10;
+  inset: auto 0 0;
+  height: var(--tv-guide);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 0 2.3rem 0.5rem;
+  background: var(--tv-dark);
+  color: #deeee7;
+  font-size: 0.93rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.nearcast-tv.tv-room .tv-guide {
+  left: var(--side);
+  padding-left: 1.55rem;
+}
+.nearcast-tv .tv-guide strong {
+  color: var(--tv-mint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nearcast-tv .tv-guide span {
+  flex-shrink: 0;
+}
+.nearcast-tv .toast {
+  bottom: calc(var(--tv-guide) + 0.8rem);
+  max-width: 80vw;
+  font-size: 1rem;
+}
+
+/* Pairing. Keep all twelve keys available, including on remotes without number buttons. */
+.nearcast-tv .entrance {
+  min-height: 100vh;
+  padding: 1.35rem 3rem calc(var(--tv-guide) + 0.6rem);
+  background: radial-gradient(ellipse at 50% 20%, #16483d, var(--tv-dark) 82%);
+}
+.nearcast-tv .entrance.tv-pairing {
+  display: grid;
+  grid-template-columns: minmax(0, 26rem) minmax(0, 21rem);
+  grid-template-rows: auto 1fr;
+  gap: 0.6rem 1.5rem;
+  padding-top: 1rem;
+}
+.nearcast-tv .entry-header,
+.nearcast-tv .entry-foot {
+  margin: 0;
+  color: #dae9e1;
+  font-size: 0.9rem;
+}
+.nearcast-tv .tv-pairing .entry-foot {
+  grid-area: 1 / 2;
+  text-align: right;
+  padding-right: 0.3rem;
+}
+.nearcast-tv .entry-card {
+  border-radius: 1.1rem;
+  width: min(100%, 26rem);
+  padding: 1rem 1.7rem;
+}
+.nearcast-tv .tv-pairing .entry-card {
+  grid-area: 2 / 1;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.nearcast-tv .tv-pairing .entry-symbol {
+  display: none;
+}
+.nearcast-tv .entry-card h1 {
+  font-size: 1.48rem;
+}
+.nearcast-tv .entry-card p {
+  margin: 0.3rem 0 0.6rem;
+  font-size: 0.96rem;
+}
+.nearcast-tv .entry-card label {
+  margin: 0.5rem 0;
+  font-size: 0.95rem;
+}
+.nearcast-tv .entry-card input:not([type='checkbox']) {
+  width: 100%;
+  margin-top: 0.25rem;
+  min-height: 2.6rem;
+  padding: 0.42rem 0.8rem;
+}
+.nearcast-tv .entry-card .pin {
+  font-size: 1.35rem;
+}
+.nearcast-tv .entry-card form .btn {
+  margin-top: 0.8rem;
+}
+.nearcast-tv .entry-card .text-button {
+  margin: 0.7rem auto 0;
+}
+.nearcast-tv .entry-error {
+  font-size: 1rem;
+  margin-top: 0.6rem;
+}
+.nearcast-tv .tv-pad {
+  grid-area: 2 / 2;
+  display: grid;
+  align-self: stretch;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.8rem;
+  padding: 1.2rem;
+  border-radius: 1.1rem;
+  background: #143831;
+}
+.nearcast-tv .tv-pad button {
+  background: #215047;
+  border-radius: 0.72rem;
+  min-height: 3.25rem;
+  font-weight: 600;
+  font-size: 1.55rem;
+  color: #f6fffa;
+}
+.nearcast-tv .tv-pad button:nth-child(10),
+.nearcast-tv .tv-pad button:last-child {
+  font-size: 1.1rem;
+}
+.nearcast-tv :is(.tv-pad, .sidebar) button:focus {
+  background: var(--tv-mint);
+  color: var(--tv-dark);
+}
+
+/* The left rail stays in place even when a WebView reports mobile-style media queries. */
+.nearcast-tv .sidebar {
+  display: flex;
+  background: var(--tv-dark);
+  padding: 1.2rem 0.95rem 1rem 1.8rem;
+  border: 0;
+  scrollbar-width: none;
+}
+.nearcast-tv .sidebar .brand,
+.nearcast-tv .entry-header .brand {
+  display: flex;
+  gap: 0.55rem;
+  height: 2.4rem;
+  padding: 0 0.45rem;
+}
+.nearcast-tv .brand img {
+  width: 2.35rem;
+  height: 2.35rem;
+}
+.nearcast-tv .brand span {
+  color: white;
+  font-size: 1.42rem;
+}
+.nearcast-tv .brand strong {
+  margin: 0;
+  color: #c4decf;
+  font-size: 0.95rem;
+}
+.nearcast-tv .sidebar nav {
+  position: static;
+  display: flex;
+  background: none;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  margin: 1.35rem 0 0.8rem;
+  gap: 0.48rem;
+}
+.nearcast-tv .sidebar .nav-label,
+.nearcast-tv .sidebar .brand strong,
+.nearcast-tv .mobile-brand,
+.nearcast-tv .profile > svg {
+  display: none;
+}
+.nearcast-tv .sidebar .side-foot {
+  display: grid;
+  gap: 0.48rem;
+}
+.nearcast-tv .sidebar .nav-item {
+  color: #d6e5df;
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  gap: 0.65rem;
+  font-size: 1rem;
+  border-radius: 0.63rem;
+  flex-direction: row;
+  justify-content: flex-start;
+}
+.nearcast-tv .sidebar .nav-item .live-dot {
+  position: static;
+  background: #68d9a9;
+}
+.nearcast-tv .sidebar .nav-item[aria-current='page'] {
+  background: #245649;
+  color: #d3ffeb;
+}
+.nearcast-tv .sidebar .nav-item:focus {
+  background: var(--tv-mint);
+  color: var(--tv-dark);
+}
+.nearcast-tv .sidebar .profile {
+  border: 0;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  border-radius: 0.63rem;
+  color: white;
+  background: #143831;
+  gap: 0.55rem;
+}
+.nearcast-tv .profile-name small {
+  color: #bad6ca;
+}
+.nearcast-tv .sidebar .profile:focus,
+.nearcast-tv .sidebar .profile:focus small {
+  background: var(--tv-mint);
+  color: var(--tv-dark);
+}
+.nearcast-tv .canvas {
+  max-width: none;
+  padding: 1.25rem 2.15rem calc(var(--tv-guide) + 1.2rem) 1.5rem;
+}
+.nearcast-tv .heading {
+  min-height: 2.4rem;
+  margin-bottom: 1.1rem;
+}
+.nearcast-tv h1 {
+  font-size: 1.65rem;
+}
+.nearcast-tv :is(h2, h3, .feature-label strong) {
+  font-size: 1.12rem;
+}
+.nearcast-tv :is(.btn, .tool, .file-pick, .text-button, .segments button, select) {
+  font-size: 0.98rem;
+  min-height: 2.35rem;
+}
+.nearcast-tv .btn {
+  padding: 0.45rem 0.85rem;
+}
+.nearcast-tv .btn svg,
+.nearcast-tv .nav-item svg,
+.nearcast-tv .tool svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+.nearcast-tv .tool {
+  width: 2.4rem;
+  height: 2.4rem;
+}
+.nearcast-tv input[type='checkbox'] {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+.nearcast-tv input[type='range'] {
+  min-height: 2.3rem;
+}
+.nearcast-tv :is(small, .tag, .count, .latency, .entry-meta, .status-label, .status-mini, .pair-local) {
+  font-size: 0.84rem;
+}
+.nearcast-tv
+  :is(
+    .card p,
+    .card li,
+    .pair-steps label > span > span,
+    .text-preview,
+    .filename,
+    .feature-label span,
+    .member-name strong,
+    .pair-address,
+    .slider-line,
+    .delay-row,
+    .ongoing,
+    .audio-status,
+    .pair-select label,
+    .hint,
+    .info-row,
+    .capability strong,
+    .search input,
+    .track-copy strong,
+    .track-row strong,
+    .timing-step,
+    .composer textarea,
+    .live-gain,
+    .times,
+    .upcoming,
+    .playlist-note
+  ) {
+  font-size: 0.94rem;
+  line-height: 1.5;
+}
+.nearcast-tv :is(.overview-top, .overview-bottom, .settings-grid, .media-grid, .history-page) {
+  grid-template-columns: minmax(0, 1.17fr) minmax(0, 1fr);
+}
+.nearcast-tv :is(.pair-card, .composer) {
+  min-height: 13.3rem;
+}
+.nearcast-tv .guest-details h2 {
+  font-size: 1.35rem;
+}
+.nearcast-tv .pair-body {
+  padding: 1.35rem;
+  gap: 0.9rem;
+}
+.nearcast-tv .composer {
+  padding: 1rem 1.2rem;
+  gap: 0.6rem;
+}
+.nearcast-tv .composer textarea {
+  min-height: 4rem;
+  flex-basis: 4rem;
+}
+.nearcast-tv .feature {
+  min-height: 6rem;
+  padding: 0.72rem;
+  gap: 0.6rem;
+}
+.nearcast-tv .feature-art {
+  width: 2.8rem;
+}
+.nearcast-tv .feature-arrow {
+  display: none;
+}
+.nearcast-tv :is(.roster, .playlist ol) {
+  max-height: none;
+  overflow: visible;
+}
+.nearcast-tv :is(.entry-actions, .queue-tools, .segments) {
+  gap: 0.42rem;
+}
+.nearcast-tv .history-filter {
+  flex-wrap: wrap;
+}
+.nearcast-tv .history-filter .search {
+  flex: 1 1 10rem;
+  max-width: none;
+  min-height: 2.5rem;
+}
+.nearcast-tv .segments button {
+  padding: 0.4rem 0.82rem;
+}
+.nearcast-tv :is(.audio-empty, .screen-empty, .bt-empty) {
+  padding: 1.1rem;
+  min-height: 13rem;
+  gap: 0.55rem;
+}
+.nearcast-tv .large-art {
+  width: 4rem;
+}
+.nearcast-tv :is(.local-audio, .detail-card, .settings-card, .media-card, .members, .recent) {
+  padding: var(--pad);
+}
+.nearcast-tv .audio-switch {
+  margin-bottom: var(--gap);
+}
+.nearcast-tv .speaker-options {
+  gap: 0.65rem;
+  margin-top: 0.85rem;
+}
+.nearcast-tv .speaker-options button {
+  min-height: 2.8rem;
+  font-size: 1rem;
+  gap: 0.35rem;
+}
+.nearcast-tv :is(.speaker-chip, .speaker-value, .speaker-test small, .speaker-member small) {
+  font-size: 0.88rem;
+}
+.nearcast-tv .speaker-output .btn {
+  margin-top: 0.75rem;
+  width: 100%;
+}
+.nearcast-tv .delay-row {
+  --reset-width: 2.4rem;
+  gap: 0.45rem;
+}
+.nearcast-tv .timing-step {
+  min-height: 2.25rem;
+}
+.nearcast-tv .play-actions .play {
+  width: 3.2rem;
+  height: 3.2rem;
+}
+.nearcast-tv .timeline .play-actions {
+  gap: 1.1rem;
+}
+.nearcast-tv .pair-goals {
+  grid-template-columns: 1fr 1fr;
+}
+.nearcast-tv .pair-goals button {
+  flex-direction: row;
+  font-size: 0.94rem;
+  min-height: 2.6rem;
+}
+
+/* A modal, a dropdown or full-screen playback owns the remote while visible. */
+.nearcast-tv dialog {
+  width: min(34rem, 90vw);
+  max-height: 88vh;
+  scroll-padding-block: 1rem;
+}
+.nearcast-tv dialog .modal-body {
+  padding: 1.5rem;
+}
+.nearcast-tv .tv-options {
+  padding: 1.5rem;
+}
+.nearcast-tv .tv-options button {
+  display: block;
+  margin-top: 0.6rem;
+  padding: 0.65rem;
+  width: 100%;
+  background: var(--soft);
+  border-radius: 0.6rem;
+  overflow-wrap: anywhere;
+}
+.nearcast-tv .tv-options button[aria-pressed='true'] {
+  color: var(--primary);
+  font-weight: 650;
+  background: var(--mint);
+}
+.nearcast-tv.tv-full .tv-guide,
+.nearcast-tv .stream-gesture-hint {
+  display: none;
+}
+.nearcast-tv .video-box .video-tools {
+  bottom: 1.3rem;
+  right: 1.35rem;
+  gap: 0.75rem;
+}
+.nearcast-tv .video-box .video-tools .tool {
+  width: 2.9rem;
+  height: 2.9rem;
+  font-weight: 650;
+  color: white;
+  background: #173a32dc;
+}
+.nearcast-tv .video-box .video-tools .tool:focus {
+  background: var(--tv-mint);
+  color: var(--tv-dark);
+}
+.nearcast-tv .video-box[data-tv-zoom] > :is(video, img, canvas) {
+  transform: var(--tv-zoom);
+}
+.nearcast-tv .tv-zoom-tip {
+  display: none;
+  position: absolute;
+  top: 1.3rem;
+  padding: 0.45rem 0.8rem;
+  color: white;
+  background: #0b2521de;
+  border-radius: 0.45rem;
+}
+.nearcast-tv [data-tv-zoom] .tv-zoom-tip {
+  display: block;
+}
+.nearcast-tv.tv-full.tv-idle :is(.video-tools, .tv-zoom-tip) {
+  opacity: 0;
+}
+@media (max-width: 850px) {
+  html.nearcast-tv {
+    --side: 10.85rem;
+  }
+  .nearcast-tv .sidebar {
+    padding-left: 1rem;
+  }
+  .nearcast-tv :is(.overview-bottom, .settings-grid, .media-grid, .history-page) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nearcast-tv .guest-details {
+    max-width: 85%;
+  }
+  .nearcast-tv .feature {
+    flex-direction: column;
+    text-align: center;
+  }
+  .nearcast-tv .feature-label span {
+    display: none;
+  }
+}
+@media (max-height: 475px) {
+  html.nearcast-tv {
+    --tv-guide: 2.7rem;
+  }
+  .nearcast-tv .sidebar {
+    padding-block: 0.65rem;
+  }
+  .nearcast-tv .sidebar .brand,
+  .nearcast-tv .entry-header .brand {
+    height: 2rem;
+  }
+  .nearcast-tv .brand img {
+    width: 2rem;
+    height: 2rem;
+  }
+  .nearcast-tv .sidebar nav {
+    margin: 0.65rem 0;
+    gap: 0.36rem;
+  }
+  .nearcast-tv .sidebar .side-foot {
+    gap: 0.36rem;
+  }
+  .nearcast-tv .sidebar .nav-item {
+    height: 2.12rem;
+  }
+  .nearcast-tv .sidebar .profile {
+    padding: 0.2rem 0.45rem;
+  }
+  .nearcast-tv .profile .device-avatar {
+    width: 2.3rem;
+    height: 2.3rem;
+  }
+  .nearcast-tv .entrance.tv-pairing {
+    gap: 0.5rem 1.2rem;
+    padding: 0.6rem 2rem calc(var(--tv-guide) + 0.45rem);
+  }
+  .nearcast-tv .tv-pairing .entry-card {
+    padding: 0.7rem 1rem;
+  }
+  .nearcast-tv .tv-pairing .entry-card h1 {
+    font-size: 1.25rem;
+  }
+  .nearcast-tv .tv-pairing .entry-card form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.45rem 0.75rem;
+  }
+  .nearcast-tv .tv-pairing form > :is(.remember-device, .btn, .entry-error) {
+    grid-column: 1 / -1;
+  }
+  .nearcast-tv .tv-pairing .entry-card :is(label, .btn) {
+    margin: 0;
+  }
+  .nearcast-tv .tv-pairing .entry-card .text-button {
+    margin-top: 0.3rem;
+    min-height: 1.8rem;
+  }
+  .nearcast-tv .tv-pairing .entry-card .pin {
+    font-size: 1.1rem;
+  }
+  .nearcast-tv .tv-pad {
+    padding: 0.8rem;
+    gap: 0.65rem;
+  }
+  .nearcast-tv .tv-guide {
+    padding-bottom: 0;
+  }
+}
+@media (max-width: 650px) {
+  .nearcast-tv .overview-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

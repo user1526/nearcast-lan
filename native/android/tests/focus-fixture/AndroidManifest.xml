@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="lan.nearcast.fixture.focus">
+    <application android:allowBackup="false"
+        android:label="QA_LABEL" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".Focus" android:exported="true" android:launchMode="singleTop"
+            android:excludeFromRecents="true" />
+    </application>
+</manifest>

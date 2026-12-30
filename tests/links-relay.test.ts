@@ -3,6 +3,7 @@ import { resolveObjectURL } from 'node:buffer'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import { FrameRelay } from '../client/links/index.ts'
+import { roomWindow } from '../client/visibility.ts'
 import { fitScreenFrame, isScreenJpeg } from '../shared/jpeg.ts'
 import { MAX_FRAME_BYTES } from '../shared/media.ts'
 
@@ -67,7 +68,7 @@ function createRelay(
   t: TestContext,
   handler: (path: string, request: RequestInit) => Promise<Response>,
 ) {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 })
   const requests: { path: string; init: RequestInit }[] = []
   stub(t, 'fetch', (path: string, init: RequestInit) => {
     requests.push({ path, init })
@@ -136,6 +137,7 @@ test('relay: sequential polling, skip unchanged frames, revoke replaced and stal
     if (++step === 2) return new Response(null, { status: 204 })
     return response(Math.min(step, 3))
   })
+  relay.setDelay(0)
   relay.watch(relayId)
   relay.watch(relayId)
   await drain()
@@ -164,6 +166,88 @@ test('relay: sequential polling, skip unchanged frames, revoke replaced and stal
   )
   await tick(10_000)
   assert.equal(requests.length, 4)
+})
+
+test('锁屏仅暂停接收方的画面轮询，丢弃迟到帧，亮屏后重新请求最新画面', async (t) => {
+  stub(t, 'document', Object.assign(new EventTarget(), { hidden: false }))
+  stub(
+    t,
+    'Image',
+    class {
+      async decode() {}
+    },
+  )
+  let old!: (value: Response) => void
+  let seq = 0
+  const { relay, requests, frames, errors, tick } = createRelay(t, async () => {
+    if (++seq === 2)
+      return new Promise<Response>((resolve) => {
+        old = resolve
+      })
+    return response(seq)
+  })
+  t.after(() => roomWindow(true))
+  relay.setDelay(0)
+  relay.watch(relayId)
+  await drain()
+  await tick()
+  assert.equal(requests.length, 2)
+  roomWindow(false)
+  assert.ok(requests[1]!.init.signal?.aborted)
+  old(response(2))
+  await tick(60000)
+  assert.equal(requests.length, 2)
+  assert.equal(frames.length, 1)
+  assert.ok(resolveObjectURL(frames[0]!))
+  roomWindow(true)
+  await drain()
+  assert.equal(requests.length, 3)
+  assert.match(requests[2]!.path, /after=0$/)
+  assert.equal(frames.length, 2)
+  assert.equal(resolveObjectURL(frames[0]!), undefined)
+  assert.deepEqual(errors, [])
+  roomWindow(false)
+  relay.stop()
+  roomWindow(true)
+  await tick()
+  assert.equal(requests.length, 3)
+})
+
+test('relay: default 3 s buffer, immediate catch-up and replay of retained frames', async (t) => {
+  stub(
+    t,
+    'Image',
+    class {
+      async decode() {}
+    },
+  )
+  let seq = 0
+  const { relay, frames, errors, tick } = createRelay(t, async () => {
+    if (++seq > 2) return new Response(null, { status: 204 })
+    return response(seq, envelope(800 + seq, 600))
+  })
+  relay.watch(relayId)
+  await drain()
+  await tick(200)
+  await tick(2799)
+  assert.deepEqual(frames, [])
+  await tick(1)
+  assert.equal(frames.length, 1)
+  const width = async (index: number) => {
+    const blob = resolveObjectURL(frames[index]!)!
+    return new DataView(await blob.arrayBuffer()).getUint16(15)
+  }
+  assert.equal(await width(0), 801)
+  relay.setDelay(0)
+  await drain()
+  assert.equal(await width(1), 802)
+  assert.equal(resolveObjectURL(frames[0]!), undefined)
+  relay.setDelay(3000)
+  await drain()
+  assert.equal(await width(2), 801)
+  await tick(200)
+  assert.equal(await width(3), 802)
+  assert.deepEqual(errors, [])
 })
 
 test('relay: switching sessions aborts pending requests, rejects expired access and malformed data', async (t) => {
@@ -215,6 +299,7 @@ test('relay: disposal while decoding revokes pending URL and suppresses late cal
     },
   )
   const { relay, frames, errors, tick, requests } = createRelay(t, async () => response(1))
+  relay.setDelay(0)
   relay.watch(relayId)
   await drain()
   assert.ok(resolveObjectURL(pendingUrl))

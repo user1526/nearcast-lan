@@ -3,24 +3,45 @@ import { chromium } from 'playwright-core'
 import { mkdir } from 'node:fs/promises'
 import { createNearcast } from '../server/app.ts'
 
-export async function harness({ lan = false } = {}) {
-  const app = await createNearcast({ host: lan ? '0.0.0.0' : '127.0.0.1', port: 0 })
+export async function harness({
+  lan = false,
+  staticRoot = process.env.NEARCAST_TEST_STATIC_ROOT,
+  testTLS,
+  macMusic,
+  captureTitle,
+} = {}) {
+  const app = await createNearcast({
+    host: lan ? '0.0.0.0' : '127.0.0.1',
+    port: 0,
+    staticRoot,
+    macMusic,
+    ...(testTLS && {
+      tls: { key: testTLS.key, cert: testTLS.cert },
+      enrollment: { root: testTLS.root, fingerprint: testTLS.fingerprint },
+      deviceFile: testTLS.deviceFile,
+    }),
+  })
   const errors = []
   const options = process.env.NEARCAST_CHROME
     ? { executablePath: process.env.NEARCAST_CHROME }
     : { channel: 'chrome' }
   let browser
   try {
+    const tab = !!captureTitle && /^NearcastSignal-[a-f0-9]{16}$/.test(captureTitle)
     browser = await chromium.launch({
       ...options,
       headless: true,
       chromiumSandbox: true,
+      // --mute-audio silences the synthetic tab before the capture point.
+      // Keep the OS output disabled by substituting Chromium's null device.
+      ...(tab && { ignoreDefaultArgs: ['--mute-audio'] }),
       args: [
-        '--mute-audio',
+        tab ? '--disable-audio-output' : '--mute-audio',
         '--disable-background-networking',
         '--allow-loopback-in-peer-connection',
-        '--use-fake-device-for-media-stream',
-        '--use-fake-ui-for-media-stream',
+        ...(tab
+          ? ['--auto-select-tab-capture-source-by-title=' + captureTitle]
+          : ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']),
       ],
     })
   } catch (err) {

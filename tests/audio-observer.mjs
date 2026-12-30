@@ -2,10 +2,24 @@
 // then mute the test stream. No physical speaker or microphone is involved.
 export function observeOutput() {
   const connect = GainNode.prototype.connect
-  let analyser, gain
+  const mobileBuses = new WeakSet()
+  if (typeof MediaElementAudioSourceNode !== 'undefined') {
+    const mediaConnect = MediaElementAudioSourceNode.prototype.connect
+    MediaElementAudioSourceNode.prototype.connect = function (destination) {
+      if (this.mediaElement.loop && this.mediaElement.src.startsWith('blob:'))
+        mobileBuses.add(destination)
+      return mediaConnect.apply(this, arguments)
+    }
+  }
+  let analyser
   GainNode.prototype.connect = function (destination) {
-    if (destination !== this.context.destination) return connect.apply(this, arguments)
-    gain = this
+    if (
+      typeof MediaStreamAudioDestinationNode !== 'undefined' &&
+      destination instanceof MediaStreamAudioDestinationNode
+    )
+      mobileBuses.add(this)
+    if (destination !== this.context.destination && !mobileBuses.has(destination))
+      return connect.apply(this, arguments)
     const silent = this.context.createGain()
     silent.gain.value = 0
     analyser = this.context.createAnalyser()
@@ -24,7 +38,9 @@ export function observeOutput() {
       samples,
       at: Date.now(),
       sampleRate: ctx.sampleRate,
-      gain: gain.gain.value,
+      // The final node switches between web and native output. Use the
+      // actual playlist volume to derive the expected PCM amplitude.
+      gain: document.querySelector('.local-audio input[aria-label="本机音量"]').valueAsNumber / 100,
       latency: ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000,
     }
   }

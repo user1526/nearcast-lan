@@ -7,6 +7,49 @@
   min-height: 35px;
   padding: 6px 18px;
 }
+.live-mode {
+  margin: 14px 0;
+}
+.live-mode button {
+  flex: 1;
+  min-height: 42px;
+  touch-action: manipulation;
+}
+.detail-card .live-target {
+  font-variant-numeric: tabular-nums;
+}
+.live-target strong {
+  color: var(--primary);
+  white-space: nowrap;
+}
+.lock-playback-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 12px;
+  line-height: 1.55;
+  font-size: 13px;
+  color: var(--muted);
+}
+.lock-playback-note svg {
+  flex-shrink: 0;
+  color: var(--primary);
+}
+@media (any-pointer: coarse) {
+  .segments.audio-switch button,
+  .local-audio .section-head .btn,
+  .live-source-line .btn,
+  .live-source-line .text-button,
+  .live-source .live-gain input,
+  .local-audio .slider-line input,
+  .audio-room .play-actions .tool {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  .audio-room .play-actions .tool {
+    min-width: 44px;
+  }
+}
 .live-source {
   padding: 18px 0;
   border-top: 1px solid var(--line);
@@ -87,7 +130,7 @@
   font-size: 13px;
   font-weight: 500;
 }
-.live-publish input {
+.live-publish input:not([type='checkbox']) {
   font-size: 16px;
   display: block;
   width: 100%;
@@ -96,6 +139,66 @@
   border-radius: 10px;
   border: 1px solid var(--line);
   background: #fff;
+}
+.live-publish .music-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  cursor: pointer;
+}
+.music-option input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+}
+.music-file {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+}
+.music-file p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+  margin-top: 6px;
+}
+.music-file p + button {
+  margin-top: 16px;
+}
+.live-source .quiet-signal {
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: #744107;
+  background: #fff3db;
+}
+.single-music {
+  background: var(--mint);
+  border-radius: 14px;
+  padding: 14px;
+  margin-top: 16px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.single-music strong {
+  overflow-wrap: anywhere;
+}
+.single-music > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.single-music span {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.single-music input {
+  width: 100%;
+  min-height: 34px;
+  accent-color: var(--primary);
 }
 .native-connect {
   margin-top: 16px;

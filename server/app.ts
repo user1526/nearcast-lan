@@ -1,16 +1,48 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as httpsServer } from 'node:https'
-import { randomBytes, X509Certificate } from 'node:crypto'
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { joinRequest, LIMITS, VERSION, type ServerInfo } from '../shared/protocol.ts'
+import { joinRequest, restoreRequest, LIMITS, VERSION, type ServerInfo } from '../shared/protocol.ts'
 import { MAX_FRAME_BYTES } from '../shared/media.ts'
+import { SPEAKER_ROLES } from '../shared/speakers.ts'
+import {
+  cinemaCommands,
+  MOVIE_MAX_MS,
+  MOVIE_PACKET,
+  MOVIE_PREROLL,
+  MOVIE_ROLES,
+  MOVIE_STEP,
+} from '../shared/cinema.ts'
+import { volumeCommands } from '../shared/room-volume.ts'
+import {
+  LIVE_BYTES,
+  LIVE_ROOM_MAX,
+  LIVE_PER_DEVICE,
+  LIVE_RATE,
+  LIVE_CHANNELS,
+  LIVE_FRAME_MS,
+  LIVE_LEAD_MS,
+  LIVE_HISTORY_MS,
+  MUSIC_TARGET_MS,
+} from '../shared/live.ts'
 import { RoomError } from './errors.ts'
 import { WebAssets } from './assets.ts'
 import type { DiscoveryPublisher } from './discovery.ts'
 import { Room } from './room.ts'
+import { DEVICE_SECONDS, RememberedDevices } from './devices.ts'
+import { nativeEdition } from '../shared/edition.ts'
+import type { MacMusic } from './mac-music.ts'
 import type { FileStore } from './files.ts'
-import { checkRequest, lanIPs, readBytes, readJSON, securityHeaders, sendJSON } from './transport.ts'
+import {
+  checkRequest,
+  lanIPs,
+  listenWeb,
+  readBytes,
+  readJSON,
+  securityHeaders,
+  sendJSON,
+} from './transport.ts'
 
 export interface NearcastOptions {
   host?: '127.0.0.1' | '0.0.0.0'
@@ -19,8 +51,10 @@ export interface NearcastOptions {
   /** Opt-in public certificate download. Plain room traffic is loopback-only on this port. */
   enrollment?: { root: Buffer; fingerprint: string }
   staticRoot?: string
+  deviceFile?: string
   files?: FileStore
   discovery?: DiscoveryPublisher
+  macMusic?: MacMusic
 }
 
 function fileName(input: string | null): string {
@@ -50,7 +84,9 @@ export async function createNearcast(options: NearcastOptions = {}) {
   const tls = Boolean(options.tls)
   const protocol = tls ? 'https' : 'http'
   const root = options.staticRoot ?? fileURLToPath(new URL('../dist/', import.meta.url))
-  const room = new Room(options.files)
+  const deviceFile = !lan || tls ? options.deviceFile : undefined
+  const room = new Room(options.files, new RememberedDevices(deviceFile))
+  const roomId = randomUUID()
   const assets = new WebAssets(root)
   const activeUploads = new Set<string>()
   let reserved = 0
@@ -96,15 +132,113 @@ export async function createNearcast(options: NearcastOptions = {}) {
     }
     // WebKit may treat ws: and wss: as different origins from http: and https:.
     securityHeaders(res, (encrypted ? 'wss://' : 'ws://') + url.host)
+    const cookieName = (encrypted ? '__Secure-' : '') + 'nearcast-device-' + req.socket.localPort
+    const secret = req.headers.cookie
+      ?.split(';')
+      .map((item) => item.trim())
+      .find((item) => item.startsWith(cookieName + '='))
+      ?.slice(cookieName.length + 1)
+    const permanentAvailable = nativeEdition && encrypted && room.devices.persistent
+    const isSender = nativeEdition && encrypted && url.searchParams.get('sender') === '1'
+    function setDevice(value = '', permanent = false) {
+      // The native proxy stores the opaque secret outside the WebView. The
+      // browser fallback is deliberately finite and is not our permanent vault.
+      if (nativeEdition)
+        res.setHeader(
+          'X-Nearcast-Device',
+          !value ? 'clear' : permanent ? 'permanent' : room.devices.persistent ? 'month' : 'room',
+        )
+      res.setHeader(
+        'Set-Cookie',
+        cookieName +
+          '=' +
+          value +
+          '; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=' +
+          (value ? (permanent ? 400 * 86400 : DEVICE_SECONDS) : 0) +
+          (encrypted ? '; Secure' : ''),
+      )
+    }
+    if (req.method === 'GET' && pathname === '/api/v1/capabilities') {
+      sendJSON(res, 200, {
+        version: 1,
+        protocol: VERSION,
+        endpoints: { info: '/api/info', join: '/api/join', resume: '/api/device', socket: '/ws' },
+        limits: { members: LIMITS.members, liveSources: LIVE_ROOM_MAX, livePerDevice: LIVE_PER_DEVICE },
+        live: {
+          encoding: 'pcm_s16le',
+          sampleRate: LIVE_RATE,
+          channels: LIVE_CHANNELS,
+          frameMs: LIVE_FRAME_MS,
+          leadMs: LIVE_LEAD_MS,
+          historyMs: LIVE_HISTORY_MS,
+          musicTargetMs: MUSIC_TARGET_MS,
+          clock: 'server-unix-ms',
+        },
+        speakers: {
+          roles: SPEAKER_ROLES,
+          commands: ['speaker.configure', 'speaker.assign'],
+          requiresConsent: true,
+        },
+        native: {
+          bridge: 1,
+          buses: nativeEdition
+            ? ['playlist', 'live', 'screen', 'cinema']
+            : ['playlist', 'live', 'screen'],
+          clock: 'local-unix-ms',
+        },
+        ...(nativeEdition && {
+          cinema: {
+            commands: cinemaCommands.map((c) => c.shape.type.value),
+            roles: MOVIE_ROLES,
+            requiresSubscription: true,
+            packet: 'NCC1',
+            packetBytes: MOVIE_PACKET,
+            headerBytes: MOVIE_PACKET - LIVE_BYTES,
+            encoding: 'pcm_s16le',
+            sampleRate: LIVE_RATE,
+            channels: LIVE_CHANNELS,
+            frameMs: MOVIE_STEP,
+            position: 'media-ms',
+            anchor: 'server-unix-ms',
+            prerollMs: MOVIE_PREROLL,
+            maxDurationMs: MOVIE_MAX_MS,
+          },
+          roomVolume: {
+            commands: volumeCommands.map((c) => c.shape.type.value),
+            requiresConsent: true,
+            requiresAck: true,
+          },
+        }),
+        downloads: {
+          ...(assets.hasAndroid() && { android: '/nearcast-android.apk' }),
+          ...(assets.hasTV() && { tv: '/nearcast-tv.apk' }),
+        },
+      })
+      return
+    }
     if (req.method === 'GET' && pathname === '/api/info') {
       const admin = local && req.headers['x-nearcast'] === '1'
+      const digest = room.devices.lookup(secret)
       sendJSON(res, 200, {
         version: VERSION,
+        roomId,
         local: admin,
         lan,
         tls,
         locked: room.locked,
+        deviceMemory:
+          room.devices.storageFailed && !digest ? undefined : room.devices.persistent ? 'month' : 'room',
+        ...(digest && { remembered: true }),
+        ...(nativeEdition && { nativeSync: true, cinema: true, musicSync: true }),
+        ...(admin && options.macMusic?.enabled && { macMusic: true }),
+        ...(nativeEdition && !local && { publicOrigin: url.origin }),
+        ...(nativeEdition && admin && leaf && { leafFingerprint: leaf.fingerprint256 }),
+        ...(permanentAvailable && { canRememberPermanently: true }),
+        ...(admin && room.devices.storageFailed && { deviceStorageFailed: true }),
+        ...(permanentAvailable && room.devices.permanent(digest) && { permanent: true }),
         ...(assets.hasAndroid() && { android: true }),
+        ...(assets.hasTV() && { tv: true }),
+        speakers: true,
         ...(admin ? invitations() : { addresses: [] }),
         ...(admin && { code: room.code }),
         ...(admin &&
@@ -122,7 +256,48 @@ export async function createNearcast(options: NearcastOptions = {}) {
     if (req.method === 'POST' && pathname === '/api/join') {
       const parsed = joinRequest.safeParse(await readJSON(req))
       if (!parsed.success) throw new RoomError('join', '请填写 1–24 字的设备名和 6 位数字配对码')
-      sendJSON(res, 200, room.join(parsed.data, ip, local))
+      if (parsed.data.permanent && (!permanentAvailable || !parsed.data.remember || parsed.data.host))
+        throw new RoomError('device', '仅支持在已验证的 HTTPS 房间永久记住个人设备', 403)
+      const temporarySender =
+        nativeEdition && !encrypted && !parsed.data.remember && url.searchParams.get('sender') === '1'
+      const credentials = room.join(parsed.data, ip, local, isSender || temporarySender)
+      if (!parsed.data.host) {
+        const previous = room.devices.lookup(secret)
+        if (parsed.data.remember)
+          setDevice(
+            room.rememberDevice(credentials.token, previous, parsed.data.permanent),
+            parsed.data.permanent,
+          )
+        else if (secret) {
+          room.devices.revoke(previous)
+          setDevice()
+        }
+      }
+      sendJSON(res, 200, credentials)
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/device/remember') {
+      const session = room.authenticate(req.headers.authorization, local)
+      const permanent = url.searchParams.get('permanent') === '1'
+      if (permanent && !permanentAvailable)
+        throw new RoomError('device', '本房间不支持永久授权，请确认 HTTPS 和主机存储状态', 403)
+      setDevice(room.rememberDevice(session.token, room.devices.lookup(secret), permanent), permanent)
+      res.writeHead(204).end()
+      return
+    }
+    if (req.method === 'POST' && pathname === '/api/device') {
+      const identity = restoreRequest.safeParse(await readJSON(req))
+      if (!identity.success) throw new RoomError('device', '设备信息无效')
+      if (nativeEdition && encrypted) await room.checkPreviousDevice(secret, isSender)
+      if (res.destroyed) return
+      sendJSON(res, 200, room.restoreDevice(identity.data, secret, isSender))
+      return
+    }
+    if (req.method === 'DELETE' && pathname === '/api/device') {
+      room.devices.revoke(room.devices.lookup(secret))
+      room.devices.confirmRevocation()
+      setDevice()
+      res.writeHead(204).end()
       return
     }
     if (pathname.startsWith('/api/screen/')) {
@@ -135,6 +310,7 @@ export async function createNearcast(options: NearcastOptions = {}) {
         const bytes = await readBytes(req, MAX_FRAME_BYTES)
         room.authenticate(req.headers.authorization, local)
         room.screen.publish(session.member.id, relayId, bytes)
+        if (nativeEdition) res.setHeader('X-Frame-Time', String(room.screen.updatedAt))
         res.writeHead(204).end()
         return
       }
@@ -250,6 +426,13 @@ export async function createNearcast(options: NearcastOptions = {}) {
       try {
         const context = checkRequest(request, lan, endpoint === server && tls, true)
         if (endpoint === bootstrap && !context.local) throw new RoomError('network', '仅本机可用', 403)
+        if (request.url === '/mac-audio' && context.local && options.macMusic?.enabled)
+          return options.macMusic.upgrade(
+            request,
+            socket,
+            head,
+            (token) => room.authenticate('Bearer ' + token, true).socket,
+          )
         if (
           context.url.pathname !== '/ws' ||
           context.url.search ||
@@ -265,33 +448,13 @@ export async function createNearcast(options: NearcastOptions = {}) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
       }
     })
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, host, () => {
-      server.off('error', reject)
-      resolve()
-    })
-  })
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('无法获得服务端口')
-  port = address.port
-  if (bootstrap) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        bootstrap.once('error', reject)
-        bootstrap.listen(0, host, () => {
-          bootstrap.off('error', reject)
-          resolve()
-        })
-      })
-      const control = bootstrap.address()
-      if (!control || typeof control === 'string') throw new Error('无法开启证书引导')
-      enrollmentPort = control.port
-    } catch (error) {
-      server.close()
-      room.dispose()
-      throw error
-    }
+  try {
+    port = await listenWeb(server, host, port)
+    if (bootstrap) enrollmentPort = await listenWeb(bootstrap, host)
+  } catch (error) {
+    if (server.listening) server.close()
+    room.dispose()
+    throw error
   }
   let withdraw: (() => void) | undefined
   try {
@@ -323,6 +486,7 @@ export async function createNearcast(options: NearcastOptions = {}) {
       }
       clearInterval(timer)
       clearInterval(ping)
+      options.macMusic?.close()
       room.dispose()
       for (const client of sockets.clients) client.terminate()
       sockets.close()

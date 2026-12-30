@@ -67,19 +67,30 @@ try {
     { name: '静音样本.wav', mimeType: 'audio/wav', buffer: silentWave(3) },
     { name: '静音续篇.wav', mimeType: 'audio/wav', buffer: silentWave(15) },
   ])
-  await host.getByText(/2 台设备已就绪/).waitFor()
-  await click(host, '同步播放')
-  await mobile.getByText('播放中', { exact: true }).waitFor()
-  await mobile.getByText('2 / 2 台已预载').waitFor()
-  await Promise.all(
-    [host, mobile].map((page) =>
-      page.locator('.now-playing').getByText('静音续篇.wav', { exact: true }).waitFor(),
-    ),
-  )
-  await mobile.getByText('播放中', { exact: true }).waitFor()
-  await press(mobile, '暂停同播')
-  await host.getByText('已暂停', { exact: true }).waitFor()
-  console.log('• 跨浏览器音频下载、解码、同播、预载、连续切换和暂停')
+  const webAudio = await mobile.evaluate(() => typeof AudioContext === 'function')
+  if (!webAudio && process.argv.includes('--ui-only')) {
+    await mobile
+      .getByRole('main')
+      .getByText(/请在支持 Web Audio 的浏览器中点击启用/)
+      .waitFor()
+    await button(mobile, '重新加入').waitFor()
+    console.log('SKIP · 本机 WebKit 不提供 Web Audio，已验证缺少能力的提示，未测试跨端音频')
+  } else {
+    assert.ok(webAudio, '此 WebKit 未提供 Web Audio。仅验证非音频功能时可显式传入 --ui-only')
+    await host.getByText(/2 台设备已就绪/).waitFor()
+    await click(host, '同步播放')
+    await mobile.getByText('播放中', { exact: true }).waitFor()
+    await mobile.getByText('2 / 2 台已预载').waitFor()
+    await Promise.all(
+      [host, mobile].map((page) =>
+        page.locator('.now-playing').getByText('静音续篇.wav', { exact: true }).waitFor(),
+      ),
+    )
+    await mobile.getByText('播放中', { exact: true }).waitFor()
+    await press(mobile, '暂停同播')
+    await host.getByText('已暂停', { exact: true }).waitFor()
+    console.log('• 跨浏览器音频下载、解码、同播、预载、连续切换和暂停')
+  }
   for (const page of [host, mobile]) await nav(page, '屏幕共享')
   await click(host, '主机中转')
   await click(host, '开始共享')
@@ -93,8 +104,10 @@ try {
   assert.equal(await button(mobile, '观看屏幕').count(), 0)
   await nav(mobile, '蓝牙设备')
   if (!(await mobile.evaluate(() => Boolean(navigator.bluetooth?.requestDevice)))) {
-    assert.equal(await button(mobile, '选择蓝牙设备').isDisabled(), true)
-    await mobile.getByText(/浏览器未提供 Web Bluetooth/).waitFor()
+    await mobile.getByText(/蓝牙音箱和耳机由系统管理/).waitFor()
+    assert.equal(await button(mobile, '选择蓝牙设备').count(), 0)
+    assert.equal(await mobile.getByRole('region', { name: '本机低功耗蓝牙' }).count(), 0)
+    assert.ok(await button(mobile, '打开音频同播').isEnabled())
   }
   await nav(mobile, '共享记录')
   await press(mobile, '文件')

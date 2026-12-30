@@ -74,6 +74,28 @@ body:has(.video-box.stream-expanded) {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
+.local-monitor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 14px;
+}
+.local-monitor p {
+  flex: 1 1 190px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.timing-toggles {
+  display: flex;
+  gap: 2px 18px;
+  flex-wrap: wrap;
+}
+.timing-toggles .check {
+  min-height: 36px;
+  font-size: 13px;
+}
 .stream-timing .stream-timing-head {
   min-height: 28px;
   margin-bottom: 6px;
@@ -84,92 +106,6 @@ body:has(.video-box.stream-expanded) {
 }
 .stream-timing-head svg {
   color: var(--primary);
-}
-.stream-setting {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) 48px 56px 48px 30px;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  color: #405149;
-  min-height: 40px;
-}
-.stream-setting > span {
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  white-space: nowrap;
-}
-.stream-slider {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.stream-slider > input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.timing-step {
-  flex: none;
-  min-height: 32px;
-  color: var(--primary);
-  background: var(--mint);
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  touch-action: manipulation;
-}
-.buffer-step {
-  min-width: 40px;
-  font-size: 13px;
-}
-.timing-step:enabled:hover {
-  background: #d4eade;
-}
-.timing-step:disabled {
-  background: var(--soft);
-  color: var(--muted);
-}
-.stream-setting > .tool {
-  width: 30px;
-  height: 32px;
-  touch-action: manipulation;
-}
-@container (max-width: 460px) {
-  .stream-setting {
-    grid-template-columns: minmax(max-content, 1fr) 48px 56px 48px 36px;
-    gap: 0 6px;
-    margin-bottom: 8px;
-  }
-  .stream-setting .stream-slider {
-    grid-row: 2;
-    grid-column: 1 / -1;
-    gap: 10px;
-    min-height: 32px;
-  }
-  .buffer-step {
-    min-width: 48px;
-  }
-  .stream-setting .timing-step,
-  .stream-setting > .tool {
-    height: 36px;
-    width: 100%;
-  }
-  .stream-slider .buffer-step {
-    width: auto;
-  }
-  .stream-setting input[type='range'] {
-    min-height: 32px;
-  }
-}
-@container (max-width: 272px) {
-  .stream-setting {
-    grid-template-columns: minmax(0, 1fr) 44px 56px 44px 34px;
-    column-gap: 4px;
-  }
-}
-.stream-setting input[type='range']:disabled {
-  cursor: not-allowed;
 }
 .stream-timing-note {
   font-size: 12px;

@@ -30,6 +30,21 @@ export class RoomClock {
     return this.local() + this.offsetMs
   }
 
+  /** Sample the native wall clock between two monotonic readings. A task switch
+   * between Date.now() and performance.now() must not move an entire PCM batch. */
+  nativeTime() {
+    let before = this.local()
+    for (let attempt = 0; ; attempt++) {
+      const wall = Date.now()
+      const after = this.local()
+      if (after - before <= 1 || attempt === 3) {
+        const now = (before + after) / 2 + this.offsetMs
+        return { wall, now, offset: wall - now }
+      }
+      before = after
+    }
+  }
+
   observe(sentAt: number, receivedAtServer: number, sentAtServer: number, receivedAt: number): void {
     if (![sentAt, receivedAtServer, sentAtServer, receivedAt].every(Number.isFinite)) return
     const elapsed = receivedAt - sentAt
@@ -40,21 +55,22 @@ export class RoomClock {
     const offsetMs = (receivedAtServer - sentAt + (sentAtServer - receivedAt)) / 2
     if (!Number.isFinite(offsetMs)) return
 
-    const previous = this.samples.at(-1)
+    const previous = this.samples[this.samples.length - 1]
     if (previous && previous.localMs > receivedAt) return
     // Two clean, agreeing samples can recover from a system sleep or clock step
     // even if low-latency measurements from the old epoch are still cached.
+    const jump = Math.abs(offsetMs - this.offsetMs)
     if (
       previous &&
-      Math.abs(offsetMs - this.offsetMs) > 250 &&
-      Math.abs(offsetMs - previous.offsetMs) < 20 &&
-      Math.max(rttMs, previous.rttMs) < 100
+      jump >= 25 &&
+      Math.abs(offsetMs - previous.offsetMs) < Math.min(20, jump / 5) &&
+      Math.max(rttMs, previous.rttMs) < Math.min(100, jump / 2)
     ) {
       this.samples = [previous]
     }
     this.samples = this.samples.filter((sample) => receivedAt - sample.localMs < 30_000).slice(-11)
     this.samples.push({ localMs: receivedAt, rttMs, offsetMs })
-    const ranked = [...this.samples].sort((a, b) => a.rttMs - b.rttMs)
+    const ranked = [...this.samples].sort((a, b) => a.rttMs - b.rttMs || b.localMs - a.localMs)
     this.rttMs = ranked[0]!.rttMs
     const cutoff = this.rttMs + Math.max(3, this.rttMs / 2)
     const offsets = ranked

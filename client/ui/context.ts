@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 import type { Member, RoomState, ServerInfo } from '../../shared/protocol.ts'
 import type { Nearcast, ViewState } from '../controller.ts'
 
-export type Page = 'overview' | 'history' | 'screen' | 'audio' | 'bluetooth' | 'settings'
+export type Page = 'overview' | 'history' | 'screen' | 'audio' | 'cinema' | 'bluetooth' | 'settings'
 export type Layer =
   | { kind: 'invite' | 'name' | 'leave' | 'clear' }
   | { kind: 'kick'; member: Member }

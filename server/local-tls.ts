@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'n
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { lanIPs, privateV4 } from './transport.ts'
+import { issueWindowsIdentity } from './windows-tls.ts'
 
 const run = promisify(execFile)
 
@@ -60,8 +61,8 @@ export async function localIdentity(directory: string, addresses = lanIPs()): Pr
   const temp = await mkdtemp(join(directory, 'issue-'))
   const openssl = async (...args: string[]) =>
     run('openssl', args, { cwd: temp, timeout: 30_000, windowsHide: true })
-  try {
-    const serial = randomBytes(8).toString('hex')
+  const serial = randomBytes(8).toString('hex')
+  const issueOpenSSL = async () => {
     const name = 'Nearcast LAN ' + serial
     await writeFile(
       join(temp, 'cert.cnf'),
@@ -143,12 +144,25 @@ export async function localIdentity(directory: string, addresses = lanIPs()): Pr
     const [key, cert, ca] = await Promise.all(
       ['server.key', 'server.pem', 'root.pem'].map((file) => readFile(join(temp, file), 'utf8')),
     )
+    return { key, cert, ca }
+  }
+  try {
+    const material = await issueOpenSSL().catch((error: NodeJS.ErrnoException) => {
+      if (process.platform === 'win32' && error.code === 'ENOENT' && error.syscall === 'spawn openssl')
+        return issueWindowsIdentity(ips, serial)
+      throw error
+    })
     const next = join(temp, 'next.json')
-    await writeFile(next, JSON.stringify({ key, cert, ca }), { mode: 0o600 })
+    await writeFile(next, JSON.stringify(material), { mode: 0o600 })
     const identity = await readIdentity(next, ips)
     await rename(next, path)
     return identity
   } catch (error) {
+    if (process.platform === 'win32')
+      throw new Error(
+        '生成本机证书失败。请检查 Windows PowerShell 和 .NET Framework、OpenSSL 或 .local 目录权限。也可指定现有 TLS 证书。',
+        { cause: error },
+      )
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw new Error(
         '本机 HTTPS 模式需要 OpenSSL。也可用 NEARCAST_TLS_KEY 和 NEARCAST_TLS_CERT 指定证书。',

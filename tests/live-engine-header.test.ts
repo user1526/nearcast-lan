@@ -8,6 +8,7 @@ import {
   LIVE_BYTES,
   LIVE_FRAME_MS,
   LIVE_HEADER,
+  LIVE_HISTORY_MS,
   LIVE_PACKET,
   LIVE_LEAD_MS,
   LIVE_PER_DEVICE,
@@ -150,6 +151,26 @@ test('实时转发 · 发布归属不可抢占，只有已订阅成员收到原�
   assert.equal(sent.length, 4, '旧所有者的迟到帧不可进入重新发布的同名来源')
 })
 
+test('本机同播 · 发布者显式开启后与其他终端收到同一时间戳，可独立停止', () => {
+  const { room, sent, forward } = fixture()
+  room.change(owner, publish(1), time)
+  assert.throws(() => room.change(receiver, { ...listen(1), monitor: true }, time), { code: 'role' })
+  room.change(receiver, listen(1), time)
+  room.change(owner, { ...listen(1), monitor: true }, time)
+  forward(owner, frame(1, 0))
+  assert.deepEqual(
+    sent.map(({ to }) => to),
+    [receiver.id, owner.id],
+  )
+  assert.deepEqual(sent[0]!.frame, sent[1]!.frame)
+  room.change(owner, listen(1, false), time)
+  forward(owner, frame(1, 1), time + 40)
+  assert.deepEqual(
+    sent.slice(2).map(({ to }) => to),
+    [receiver.id],
+  )
+})
+
 test('实时转发 · uint32 回绕、重复、乱序、丢帧和链路停顿后的主机重新对时', () => {
   const { room, forward, sent } = fixture()
   room.change(owner, publish(1), time)
@@ -162,8 +183,8 @@ test('实时转发 · uint32 回绕、重复、乱序、丢帧和链路停顿后
   send(0xffffffff, 105)
   send(0x80000000, 110)
   send(2, 160)
-  send(3, 320) // 120 ms error is still within the cadence window.
-  send(4, 361) // 121 ms must reset the anchor.
+  send(3, 320) // Delayed delivery does not disturb the sample cadence.
+  send(4, 361) // A queued WebSocket burst should not insert a gap.
   send(5, 395)
   send(6, 2100)
   send(7, 2146)
@@ -173,8 +194,49 @@ test('实时转发 · uint32 回绕、重复、乱序、丢帧和链路停顿后
   )
   assert.deepEqual(
     sent.map((s) => s.frame.playAt - time - LIVE_LEAD_MS),
-    [0, 40, 80, 160, 200, 361, 401, 2100, 2140],
+    [0, 40, 80, 160, 200, 240, 280, 2100, 2140],
   )
+})
+
+test('实时转发 · 一批 18 帧仍在默认播放余量内，时间戳不重复或倒退', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: time })
+  const { room, forward, sent } = fixture()
+  room.change(owner, publish(1), time)
+  room.change(receiver, listen(1), time)
+  forward(owner, frame(1, 0))
+  for (let batch = 0; batch < 5; batch++) {
+    t.mock.timers.tick(18 * LIVE_FRAME_MS)
+    for (let i = 1; i <= 18; i++) forward(owner, frame(1, batch * 18 + i), Date.now())
+  }
+  assert.equal(sent.length, 91)
+  for (const { frame } of sent)
+    assert.equal(frame.playAt, time + LIVE_LEAD_MS + frame.sequence * LIVE_FRAME_MS)
+})
+
+test('实时转发 · 发送声卡偏快或偏慢 200 ppm 时，十分钟后仍按主机目标时间连续播放', (t) => {
+  let now = time
+  t.mock.method(Date, 'now', () => now)
+  for (const speed of [1.0002, 0.9998]) {
+    now = time
+    const { room, sent, forward } = fixture()
+    room.change(owner, publish(1), now)
+    room.change(receiver, listen(1), now)
+    let previous = 0
+    const packet = frame(1, 0)
+    const header = new DataView(packet.buffer, packet.byteOffset)
+    for (let i = 0; i < 600_000 / LIVE_FRAME_MS; i++) {
+      // Five frames per batch. The last frame sees the least uplink delay.
+      const last = Math.ceil(i / 5) * 5
+      now = time + Math.round((last * LIVE_FRAME_MS) / speed) + (last % 7)
+      header.setUint32(40, i)
+      forward(owner, packet, now)
+      const current = sent.pop()!.frame
+      const captureAt = time + (i * LIVE_FRAME_MS) / speed
+      assert.ok(Math.abs(current.playAt - captureAt - LIVE_LEAD_MS) < 25, '发布端时钟偏差持续累积')
+      if (i) assert.ok(Math.abs(current.playAt - previous - LIVE_FRAME_MS) <= 1)
+      previous = current.playAt
+    }
+  }
 })
 
 test('实时转发 · 仅有效新帧续期，最后一个有效帧后 15 秒释放来源', () => {
@@ -252,6 +314,8 @@ test('实时转发 · 突发流量按来源限流，稳定 40 ms 节拍无丢包
   }
   for (let k = 0; k < 30; k++) forward(owner, frame(1, k))
   assert.equal(sent.length, 18)
+  for (const { frame } of sent)
+    assert.equal(frame.playAt, time + LIVE_LEAD_MS + frame.sequence * LIVE_FRAME_MS)
   forward(owner, frame(2, 0))
   assert.equal(sent.at(-1)!.frame.id, id(2))
   for (let k = 0; k < 125; k++) {
@@ -260,4 +324,47 @@ test('实时转发 · 突发流量按来源限流，稳定 40 ms 节拍无丢包
   }
   assert.equal(sent.length, 18 + 1 + 125)
   assert.equal(sent.at(-1)!.frame.sequence, 154)
+  const firstSource = sent.filter(({ frame }) => frame.id === id(1))
+  for (const [i, { frame }] of firstSource.entries()) {
+    if (i) assert.ok(frame.playAt > firstSource[i - 1]!.frame.playAt)
+  }
+})
+
+test('主机缓存 · 仅向本路订阅者补发十秒内的指定窗口，保留原时间戳并遵守背压和过期', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: time })
+  const { room, forward, sent } = fixture()
+  assert.equal(LIVE_HISTORY_MS, 10_000)
+  room.change(owner, publish(1), time)
+  for (let seq = 0; seq < 300; seq++) {
+    t.mock.timers.tick(LIVE_FRAME_MS)
+    forward(owner, frame(1, seq), Date.now())
+  }
+  assert.equal(sent.length, 0)
+  const read = (ms: number, max = Infinity) => {
+    const result: LiveFrame[] = []
+    room.backfill(id(1), receiver.id, Date.now(), ms, (packet) => {
+      result.push(decodeLiveFrame(packet)!)
+      return result.length < max
+    })
+    return result
+  }
+  assert.deepEqual(read(10_000), [])
+  room.change(receiver, listen(1), Date.now())
+  const frames = read(10_000)
+  assert.equal(frames.length, 250)
+  assert.equal(frames[0]!.sequence, 50)
+  assert.equal(frames.at(-1)!.playAt, Date.now() + LIVE_LEAD_MS)
+  assert.deepEqual(read(10_000, 3), frames.slice(0, 3))
+  // A shorter request includes the exact cutoff. History itself expires at 10 s.
+  assert.deepEqual(read(5000), frames.slice(-126))
+  assert.equal(read(500)[0]!.sequence, 287)
+  room.change(receiver, listen(1, false), Date.now())
+  assert.deepEqual(read(10_000), [])
+  room.change(receiver, listen(1), Date.now())
+  t.mock.timers.tick(9999)
+  room.sweep(Date.now())
+  assert.deepEqual(read(10_000), frames.slice(-1))
+  t.mock.timers.tick(1)
+  room.sweep(Date.now())
+  assert.deepEqual(read(10_000), [])
 })

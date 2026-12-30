@@ -552,6 +552,40 @@ test('stream · recurring decoder delay is bounded, isolated stalls do not bias 
   assert.ok(audio.unloaded)
 })
 
+test('手机原生分段播放在锁屏时暂停，后台被拒后，回到前台按房间进度恢复', async (t) => {
+  const page = { hidden: true }
+  override(t, 'document', page)
+  const { player, elements, move, status } = fixture(t)
+  await player.enable()
+  player.sync(timeline(1))
+  await setImmediate()
+  move(1000)
+  await setImmediate()
+  const audio = elements[0]!
+  move(2250)
+  audio.pause()
+  audio.onpause!()
+  await setImmediate()
+  assert.deepEqual(audio.starts, [0, 1.25])
+  move(4000)
+  audio.allowed = false
+  audio.pause()
+  audio.onpause!()
+  await setImmediate()
+  assert.equal(audio.unloaded, false)
+  assert.equal(status().error, null)
+  move(52000)
+  page.hidden = false
+  audio.allowed = true
+  player.wake()
+  await setImmediate()
+  assert.deepEqual(audio.starts, [0, 1.25, 51])
+  player.disable()
+  player.wake()
+  assert.equal(audio.starts.length, 3)
+  assert.ok(audio.unloaded)
+})
+
 test('stream · a metadata-only mobile browser can schedule after the bounded fallback', async (t) => {
   const { player, elements, move, behavior, status } = fixture(t)
   behavior.auto = false

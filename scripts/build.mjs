@@ -9,15 +9,18 @@ export async function buildClient(watch = false) {
   await mkdir(root + 'dist', { recursive: true })
   await cp(root + 'public', root + 'dist', { recursive: true })
   const { version } = JSON.parse(await readFile(root + 'package.json', 'utf8'))
-  const apk = root + 'release/Nearcast-Android-' + version + '.apk'
-  if (existsSync(apk)) await cp(apk, root + 'dist/nearcast-android.apk')
-  else await rm(root + 'dist/nearcast-android.apk', { force: true })
+  for (const flavor of ['Android', 'TV']) {
+    const apk = root + 'release/Nearcast-' + flavor + '-' + version + '.apk'
+    const target = root + 'dist/nearcast-' + flavor.toLowerCase() + '.apk'
+    if (existsSync(apk)) await cp(apk, target)
+    else await rm(target, { force: true })
+  }
   const options = {
     absWorkingDir: root,
-    entryPoints: { app: 'client/main.tsx' },
+    entryPoints: { app: 'client/main.tsx', 'receiver-processor': 'client/audio/receiver-processor.ts' },
     outdir: 'dist',
     bundle: true,
-    target: ['es2022', 'safari16', 'ios16'],
+    target: ['chrome85', 'safari16', 'ios16'],
     format: 'esm',
     platform: 'browser',
     jsx: 'automatic',

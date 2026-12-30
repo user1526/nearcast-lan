@@ -21,7 +21,7 @@ const levels = [
 
 function instrument({ sender, skew, levels, rate, frames, bytes }) {
   const origin = performance.timeOrigin
-  Object.defineProperty(performance, 'timeOrigin', { value: origin + skew })
+  Object.defineProperty(performance, 'timeOrigin', { get: () => origin + skew })
   const now = () => origin + performance.now()
   const captures = []
   const processors = []
@@ -29,6 +29,7 @@ function instrument({ sender, skew, levels, rate, frames, bytes }) {
   const starts = []
   const forbidden = []
   const targets = new WeakMap()
+  const originals = new WeakMap()
   const playing = new WeakMap()
   const meters = new Map()
   let incoming
@@ -37,6 +38,12 @@ function instrument({ sender, skew, levels, rate, frames, bytes }) {
     constructor(options) {
       super(options)
       contexts.push(this)
+    }
+    createBuffer(...args) {
+      const buffer = super.createBuffer(...args)
+      // A correction may reuse several older decoded blocks while processing a single packet.
+      if (incoming) originals.set(buffer, incoming)
+      return buffer
     }
   }
   const processor = window.AudioWorkletNode
@@ -104,9 +111,11 @@ function instrument({ sender, skew, levels, rate, frames, bytes }) {
     },
   })
 
+  let socket
   window.WebSocket = class extends WebSocket {
     constructor(...args) {
       super(...args)
+      socket = this
       this.addEventListener('message', ({ data }) => {
         if (!(data instanceof ArrayBuffer) || data.byteLength !== bytes) return
         const view = new DataView(data)
@@ -129,23 +138,25 @@ function instrument({ sender, skew, levels, rate, frames, bytes }) {
   proto.start = function (when = 0, offset = 0) {
     const result = start.apply(this, arguments)
     const buffer = this.buffer
-    if (!incoming || !buffer || buffer.length !== frames) return result
+    if (!buffer || buffer.length !== frames) return result
+    const packet = originals.get(buffer)
+    if (!packet) throw new Error('排程缺少原始数据帧')
     const context = this.context
     const gain = targets.get(this)
-    if (gain && meters.get(incoming.id)?.gain !== gain) {
+    if (gain && meters.get(packet.id)?.gain !== gain) {
       // A passive, unconnected analyser reads the actual post-gain mix.
       // It adds no extra path to the test machine's audio destination.
       const meter = context.createAnalyser()
       meter.fftSize = 1024
       gain.connect(meter)
-      meters.set(incoming.id, { gain, meter })
+      meters.set(packet.id, { gain, meter })
     }
     const time =
       now() +
       (when - context.currentTime + (context.baseLatency || 0) + (context.outputLatency || 0) - offset) *
         1000
     const record = {
-      ...incoming,
+      ...packet,
       time,
       channels: buffer.numberOfChannels,
       rate: buffer.sampleRate,
@@ -169,6 +180,11 @@ function instrument({ sender, skew, levels, rate, frames, bytes }) {
     return stop.apply(this, arguments)
   }
   window.liveTest = {
+    wakeAfterSleep: () => {
+      skew += 10_000
+      document.dispatchEvent(new Event('resume'))
+    },
+    disconnect: () => socket.close(4111, 'temporary disconnect'),
     level: (id) => {
       const meter = meters.get(id)?.meter
       if (!meter) return 0
@@ -243,6 +259,7 @@ async function create(h, name, width, skew = 0, delay = 0, sender = false) {
     page,
     delay,
     pongs: 0,
+    subscriptions: 0,
     sources: [],
     sent: [],
     received: [],
@@ -252,6 +269,10 @@ async function create(h, name, width, skew = 0, delay = 0, sender = false) {
   page.on('websocket', (socket) => {
     function record(payload, outgoing) {
       if (typeof payload === 'string') {
+        if (outgoing) {
+          const command = JSON.parse(payload)
+          if (command.type === 'live.listen' && command.enabled) device.subscriptions++
+        }
         if (!outgoing) {
           const event = JSON.parse(payload)
           if (event.type === 'room.state') device.sources = event.room.live
@@ -283,7 +304,7 @@ async function join(h, d, code) {
   await page.getByRole('navigation').getByRole('button', { name: '音频同播', exact: true }).click()
   await click(page, '应用声音')
   await page.getByRole('heading', { name: '正在分享的声音' }).waitFor()
-  if (delay) await page.getByLabel('本机声音补偿').fill(String(delay))
+  if (delay) assert.ok(await page.getByRole('slider', { name: '本机声音补偿' }).isDisabled())
   await until(() => d.pongs >= 3, name + ' 对时未完成')
 }
 
@@ -298,10 +319,10 @@ async function listen(d, index) {
   await row(d, labels[index]).getByRole('button', { name: '收听', exact: true }).click()
   await d.page.getByLabel(labels[index] + ' 音量').waitFor()
 }
-async function unlisten(d, index) {
+async function unlisten(d, index, button = '收听') {
   const article = row(d, labels[index])
   await article.getByRole('button', { name: '停止收听', exact: true }).click()
-  await article.getByRole('button', { name: '收听', exact: true }).waitFor()
+  await article.getByRole('button', { name: button, exact: true }).waitFor()
 }
 
 async function rendered(d, id, index, gain) {
@@ -341,7 +362,8 @@ async function compare(sender, first, second, ids) {
     runs.push(times)
     for (const [index, id] of ids.entries()) {
       const packets = byId(device.received, id)
-      const lead = median(packets.map((p) => p.playAt - p.at))
+      // Backfill is intentionally delivered later than the original capture.
+      const lead = median(packets.map((p) => p.playAt - sent.get(key(p)).at))
       assert.ok(Math.abs(lead - LIVE_LEAD_MS) < 180, '主机没有给出预期播放余量')
       const continuous = packets.filter(
         (p, i) =>
@@ -357,7 +379,9 @@ async function compare(sender, first, second, ids) {
         good.length >= 10,
         device.name + ' 未正常还原独立立体声信号 ' + JSON.stringify(byId(starts, id).slice(-3)),
       )
-      const error = median(good.map((f) => Math.abs(f.time - device.delay - f.playAt)))
+      const error = median(
+        good.map((f) => Math.abs(f.time - device.delay - f.playAt - (3000 - LIVE_LEAD_MS))),
+      )
       assert.ok(error < 60, device.name + ' 本机补偿未应用')
       console.log(
         device.name,
@@ -390,9 +414,9 @@ const h = await harness()
 const peers = []
 try {
   const [host, sender, phone, guest] = await Promise.all([
-    create(h, '主机', 1400, 90000, 80),
+    create(h, '主机', 1400, 90000, 100),
     create(h, '测试发送端', 1280, 0, 0, true),
-    create(h, '移动收听端', 390, -120000, -45),
+    create(h, '移动收听端', 390, -120000, -50),
     create(h, '未订阅者', 1024),
   ])
   peers.push(host, sender, phone, guest)
@@ -428,14 +452,37 @@ try {
     assert.equal(options.monitorTypeSurfaces, 'exclude')
   }
   await Promise.all([listen(host, 0), listen(phone, 1)])
+  for (const d of [host, phone])
+    await d.page.getByRole('slider', { name: '本机声音补偿' }).fill(String(d.delay))
   await until(() => count(host, a) >= 10 && count(phone, b) >= 10, '单独订阅未收到对应音频')
   assert.equal(count(host, b), 0)
   assert.equal(count(phone, a), 0)
   await Promise.all([listen(host, 1), listen(phone, 0)])
   await until(() => count(host, b) >= 24 && count(phone, a) >= 24, '两端未同时收到双路声音')
   await until(() => sender.sources.every((s) => s.listeners.length === 2), '收听名单不一致')
+  // The rolling 0.7 queue intentionally keeps future PCM unscheduled until
+  // it reaches the render horizon. Compare only once both outputs have run.
+  for (const d of [host, phone])
+    await until(async () => {
+      const { starts } = await d.sample()
+      return [a, b].every((id) => byId(starts, id).filter((s) => !s.stopped).length >= 18)
+    }, d.name + ' 两路声音没有进入滚动排程')
   await compare(sender, host, phone, [a, b])
   await Promise.all([host, phone].flatMap((d) => [rendered(d, a, 0, 0.8), rendered(d, b, 1, 0.8)]))
+  assert.equal(sender.received.length, 0, '发送时不应默认回放自己的声音')
+  await row(sender, labels[0]).getByRole('button', { name: '本机同播' }).click()
+  await rendered(sender, a, 0, 0.8)
+  const same = byId(host.received, a).find((p) =>
+    byId(sender.received, a).some((q) => key(q) === key(p) && q.playAt === p.playAt),
+  )
+  assert.ok(same, '发送端未按相同主机时间戳收听')
+  await unlisten(sender, 0, '本机同播')
+  await until(() => sender.sources.every((s) => s.listeners.length === 2), '未停止本机同播')
+  const monitored = sender.received.length
+  assert.ok(
+    sender.received.every((p) => p.id === a),
+    '本机同播收到未选择的来源',
+  )
   await host.page.getByLabel(labels[0] + ' 音量').fill('24')
   await until(async () => {
     const h = (await host.sample()).starts
@@ -484,14 +531,42 @@ try {
     byId((await host.sample()).starts, a).every((s) => s.ended || s.stopped),
     '退订后仍有待播块',
   )
+  const again = count(phone, a)
   await phone.page.evaluate(() => window.liveTest.interrupt())
   await until(
-    () => sender.sources.every((s) => s.listeners.length === (s.id === a ? 0 : 1)),
-    '系统打断后没有退订',
+    async () => (await phone.sample()).contexts.includes('running') && count(phone, a) >= again + 4,
+    '中断后未恢复订阅',
   )
-  await listen(phone, 0)
-  const again = count(phone, a)
-  await until(() => count(phone, a) >= again + 4, '中断后未恢复订阅')
+  assert.ok(sender.sources.every((s) => s.listeners.length === (s.id === a ? 1 : 2)))
+  await rendered(phone, a, 0, 0.8)
+  const priorSubscriptions = phone.subscriptions
+  await phone.page.evaluate(() => window.liveTest.wakeAfterSleep())
+  await until(
+    () => phone.subscriptions >= priorSubscriptions + 2,
+    '休眠后时钟跳变未重新请求两路有效音频',
+  )
+  await rendered(phone, a, 0, 0.8)
+  await rendered(phone, b, 1, 0.8)
+  const beforeReconnect = count(phone, a)
+  await phone.page.evaluate(() => window.liveTest.disconnect())
+  await until(
+    () => sender.sources.every((s) => s.listeners.length === (s.id === a ? 0 : 1)),
+    '离线后旧订阅未清理',
+  )
+  // Sample after multiple render quanta, before the 500 ms reconnect attempt.
+  await sleep(160)
+  for (const [index, id] of [a, b].entries()) {
+    const expected = ((levels[index][0] + levels[index][1]) * 0.8) / 2
+    const level = await phone.page.evaluate((id) => window.liveTest.level(id), id)
+    assert.ok(Math.abs(level - expected) <= 3, '短时断线应继续播放本机已缓冲的声音 ' + level)
+  }
+  await until(
+    () =>
+      count(phone, a) > beforeReconnect + 4 &&
+      sender.sources.every((s) => s.listeners.length === (s.id === a ? 1 : 2)),
+    '重新对时后未恢复原订阅',
+  )
+  await rendered(phone, a, 0, 0.8)
   await row(sender, labels[1]).getByRole('button', { name: '停止分享' }).click()
   await until(
     () => peers.every((d) => d.sources.length === 1 && d.sources[0].id === a),
@@ -527,7 +602,7 @@ try {
     if (d !== sender) assert.equal(d.sent.length, 0)
   }
   assert.equal(guest.received.length, 0)
-  assert.equal(sender.received.length, 0)
+  assert.equal(sender.received.length, monitored, '停止本机同播后仍在接收')
   assert.deepEqual(h.errors, [])
   console.log('PASS · 真实 AudioWorklet 双路采集、四会话订阅隔离、独立补偿与音量、静音、停止及释放')
 } catch (error) {

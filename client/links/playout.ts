@@ -1,3 +1,8 @@
+import { adjustedMs, liveDelayForOutput, timingMax } from '../../shared/timing.ts'
+import { nativeEdition } from '../../shared/edition.ts'
+export { timingMax }
+const largestDelay = nativeEdition ? 10000 : timingMax.buffer + timingMax.video
+
 /** Receiver-only screen timing. Values are additional milliseconds after native decoding. */
 export interface ScreenTiming {
   buffer: number
@@ -5,35 +10,19 @@ export interface ScreenTiming {
   video: number
 }
 
-export const timingMax = { buffer: 5000, audio: 500, video: 500 } as const
-export const timingStep = 1
 export const nativeTiming: ScreenTiming = { buffer: 0, audio: 0, video: 0 }
 
-function clampMs(value: unknown, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
-  return Math.min(max, Math.max(0, Math.round(value / timingStep) * timingStep))
-}
-
-/** Coarse adjustment keeps the user's fine offset and both track trims. */
-export function stepBuffer(timing: ScreenTiming, direction: -1 | 1): ScreenTiming {
-  return { ...timing, buffer: clampMs(timing.buffer + direction * 1000, timingMax.buffer) }
-}
-
-export function stepMillisecond(
-  timing: ScreenTiming,
-  field: keyof ScreenTiming,
-  direction: -1 | 1,
-): ScreenTiming {
-  return { ...timing, [field]: clampMs(timing[field] + direction * timingStep, timingMax[field]) }
+function clampMs(value: number, max: number): number {
+  return Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value))) : 0
 }
 
 export function restoreTiming(serialized: string | null): ScreenTiming {
   try {
     const value = JSON.parse(serialized ?? 'null')
     return {
-      buffer: clampMs(value?.buffer, timingMax.buffer),
-      audio: clampMs(value?.audio, timingMax.audio),
-      video: clampMs(value?.video, timingMax.video),
+      buffer: adjustedMs(value?.buffer, timingMax.buffer),
+      audio: adjustedMs(value?.audio, timingMax.audio),
+      video: adjustedMs(value?.video, timingMax.video),
     }
   } catch {
     return { ...nativeTiming }
@@ -48,6 +37,17 @@ export function playoutDelay(timing: ScreenTiming) {
   }
 }
 
+export function nativeVideoDelay(delay: { audio: number; video: number }, leadMs: number) {
+  const extra = Math.max(0, leadMs - delay.audio)
+  return Math.min(largestDelay, delay.video + extra)
+}
+
+// A relay already includes the host's live lead. Only add the part still
+// needed by early hardware routes. Apply it to both streams for lip sync.
+export function relayReserve(audioMs: number, leadMs: number) {
+  return Math.max(0, liveDelayForOutput(0, leadMs) - audioMs)
+}
+
 /**
  * Bound total RGBA storage including the visible canvas. Buckets avoid resizing
  * the entire pool on every small adjustment. The video decoder is browser-owned.
@@ -60,7 +60,7 @@ export function framePlan(width: number, height: number, delay: number, compact:
         ? Math.ceil(delay / 500) * 500
         : delay <= 3000
           ? 3000
-          : timingMax.buffer + timingMax.video
+          : largestDelay
   // Limit the number of retained frames for multi-second delays. Reserve
   // the original sampling rates for the short, interactive settings.
   const fps = span <= 500 ? 30 : span <= 1000 ? 24 : span <= 1500 ? 20 : span <= 3000 ? 15 : 10
@@ -138,7 +138,7 @@ export class ScreenVideoBuffer {
 
   configure(ms: number, visible: boolean): void {
     if (this.#disposed) return
-    const delay = clampMs(ms, timingMax.buffer + timingMax.video)
+    const delay = clampMs(ms, largestDelay)
     if (!visible || !delay) {
       if (this.#active) this.#stop()
       return

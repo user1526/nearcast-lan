@@ -145,7 +145,19 @@ export async function startRoom(t: TestContext) {
     if (host) assert.equal((await peer.waitFor('room.code')).code, await readCode())
     return { id, token, ...peer }
   }
-  return { request, code, readCode, joinRequest, join, socket, auth, upload, member, connect }
+  return {
+    url: app.url,
+    request,
+    code,
+    readCode,
+    joinRequest,
+    join,
+    socket,
+    auth,
+    upload,
+    member,
+    connect,
+  }
 }
 
 /** Small real PCM container, for transport only. No system audio device is used. */

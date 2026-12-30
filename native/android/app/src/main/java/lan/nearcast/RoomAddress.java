@@ -41,6 +41,35 @@ final class RoomAddress {
         return address;
     }
 
+    /** The browser may prefill the receiver. It cannot initiate a connection or supply credentials. */
+    static String roomLink(String url) {
+        if (url == null || url.length() > 256) throw invalid();
+        try {
+            URI uri = new URI(url);
+            String query = uri.getRawQuery();
+            if (!"nearcast".equals(uri.getScheme()) || !"room".equals(uri.getRawAuthority()) ||
+                !"".equals(uri.getRawPath()) || uri.getRawFragment() != null ||
+                query == null || !query.startsWith("address=") || query.indexOf('&') >= 0) throw invalid();
+            String address = java.net.URLDecoder.decode(query.substring(8), "UTF-8");
+            if (!address.equals(address.trim()) || !address.matches("https?://.+")) throw invalid();
+            return normalize(stripJoin(address));
+        } catch (java.net.URISyntaxException | java.io.UnsupportedEncodingException | IllegalArgumentException error) {
+            throw invalid();
+        }
+    }
+
+    private static String stripJoin(String address) {
+        String suffix = "/?join=1";
+        return address.endsWith(suffix) ? address.substring(0, address.length() - suffix.length()) : address;
+    }
+
+    static String typedRoom(String value) {
+        String input = value == null ? "" : value.trim();
+        if (input.startsWith("nearcast://room")) return roomLink(input);
+        if (input.startsWith("nearcast:")) return new Invite(input).address;
+        return normalize(stripJoin(input));
+    }
+
     /** Accept only a private origin and an optional capture mode. Never import a PIN or grant. */
     static final class Invite {
         final String address;

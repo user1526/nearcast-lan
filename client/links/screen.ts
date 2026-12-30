@@ -1,5 +1,6 @@
 import type { CaptureSource, ScreenSignal } from '../../shared/media.ts'
 import { ScreenPeer } from './peer.ts'
+import { nativeEdition } from '../../shared/edition.ts'
 
 export interface ScreenStatus {
   phase: 'idle' | 'capturing' | 'sharing' | 'connecting' | 'watching'
@@ -19,6 +20,23 @@ export interface ScreenOptions {
 export class BrowserCapture implements CaptureSource {
   capture(options: { audio: boolean; fps: number }): Promise<MediaStream> {
     const fps = Number.isFinite(options.fps) ? Math.max(1, Math.min(60, options.fps)) : 30
+    if (nativeEdition) {
+      const request = {
+        video: { frameRate: { ideal: fps, max: fps } },
+        audio: options.audio && {
+          channelCount: 2,
+          echoCancellation: false,
+          autoGainControl: false,
+          noiseSuppression: false,
+          suppressLocalAudioPlayback: true,
+          restrictOwnAudio: true,
+        },
+        windowAudio: 'window',
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'exclude',
+      }
+      return navigator.mediaDevices.getDisplayMedia(request)
+    }
     return navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: fps, max: fps } },
       audio: options.audio,

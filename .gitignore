@@ -16,6 +16,9 @@ artifacts/
 coverage/
 test-results/
 release/
+release-archive/
+local-installations/
+rollback/
 
 *.keystore
 *.jks

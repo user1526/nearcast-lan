@@ -1,3 +1,7 @@
+import { nativeDownload, nativeInfo, syncNativeCookies } from './native.ts'
+import { roomHidden } from './visibility.ts'
+import { applySpeakerAssignment, initSpeakers, localRole, setSpeakerRole } from './audio/speakers.ts'
+import type { SpeakerRole } from '../shared/speakers.ts'
 import { ensureActive } from './cancel.ts'
 import {
   VERSION,
@@ -37,8 +41,21 @@ import {
   type ScreenRelay,
 } from './platform.ts'
 import { store, clientKind, defaultName, friendlyError, copyText } from './helpers.ts'
-import { LIVE_LEAD_MS } from '../shared/live.ts'
+import { LIVE_LEAD_MS, LIVE_HISTORY_MS, audioRange, adjustedMs } from '../shared/timing.ts'
+import { nativeEdition } from '../shared/edition.ts'
+import { playlistLeadMs, hasActiveSink } from './audio/native-sink.ts'
+import { playbackPaused } from './audio/playback-session.ts'
+import {
+  liveOffset,
+  monitorCenter,
+  monitorOffset,
+  restoreMonitor,
+  type Center,
+} from '../shared/monitor.ts'
 import { LiveController } from './live/controller.ts'
+import { CinemaController } from './cinema/controller.ts'
+import { isMoviePacket } from '../shared/cinema.ts'
+import { RoomVolume } from './audio/room-volume.ts'
 import { TextDraft } from './draft.ts'
 import { PlaylistWriter } from './playlist-writer.ts'
 
@@ -57,7 +74,11 @@ export interface ViewState {
   frame?: string | null
   sound: PlayerStatus
   volume: number
-  delay: number
+  playlistDelay: number
+  liveDelay: number
+  liveCenter: Center
+  followLive: boolean
+  playlistCenter: Center
   peer: BluetoothPeer | null
   pairing: boolean
   task?: { name: string; percent: number }
@@ -82,18 +103,66 @@ function setting(key: string, fallback: number, min: number, max: number) {
   const n = Number(saved)
   return saved && Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback
 }
+function savedCenter(key: 'playlistDelay' | 'liveDelay') {
+  return monitorCenter(nativeEdition ? Number(store.get('native.' + key + '.center')) : undefined)
+}
+function savedDelay(key: 'playlistDelay' | 'liveDelay') {
+  if (nativeEdition) return monitorOffset(Number(store.get('native.' + key)), savedCenter(key))
+  // Migrate the old combined preference without coupling future changes.
+  return adjustedMs(Number(store.get(key) ?? store.get('delay')), audioRange.max, audioRange.min)
+}
 function localTime() {
   return performance.timeOrigin + performance.now()
 }
 
-function guestInfo({ version, lan, tls, locked, android }: ServerInfo): ServerInfo {
-  return { version, lan, tls, locked, android, local: false, addresses: [] }
+function guestInfo({
+  version,
+  roomId,
+  lan,
+  tls,
+  locked,
+  android,
+  tv,
+  speakers,
+  remembered,
+  deviceMemory,
+  canRememberPermanently,
+  permanent,
+  publicOrigin,
+  nativeSync,
+  musicSync,
+  macMusic,
+  cinema,
+}: ServerInfo): ServerInfo {
+  return {
+    version,
+    roomId,
+    lan,
+    tls,
+    locked,
+    android,
+    tv,
+    speakers,
+    remembered,
+    deviceMemory,
+    canRememberPermanently,
+    permanent,
+    publicOrigin,
+    nativeSync,
+    musicSync,
+    macMusic,
+    cinema,
+    local: false,
+    addresses: [],
+  }
 }
 
 /** Owns the session independently of which page is visible. Only the server edits room state. */
 export class Nearcast {
   readonly clock = new RoomClock()
   readonly live: LiveController
+  readonly cinema?: CinemaController
+  readonly mix?: RoomVolume
   readonly draft = new TextDraft()
   readonly player: AudioRenderer
   readonly screen: ScreenSession
@@ -111,7 +180,11 @@ export class Nearcast {
     screen: { phase: 'idle', stream: null, viewers: 0 },
     sound: { phase: 'disabled', error: null, driftMs: null, outputLabel: '系统默认' },
     volume: setting('volume', 0.8, 0, 1),
-    delay: setting('delay', 0, -500, 500),
+    playlistDelay: savedDelay('playlistDelay'),
+    liveDelay: savedDelay('liveDelay'),
+    liveCenter: savedCenter('liveDelay'),
+    followLive: nativeEdition && !store.get('native.liveDelay.center'),
+    playlistCenter: savedCenter('playlistDelay'),
     peer: null,
     pairing: false,
   }
@@ -119,10 +192,12 @@ export class Nearcast {
   private socket?: WebSocket
   private roomDeadline?: number
   private restoring = false
+  private restoredDevice = false
   private consoleAvailable = false
   private reconnect?: number
   private keepAlive?: number
-  private wakeProbe?: { timer: number; sentAt: number }
+  private lastClockReply = 0
+  private wakeProbe?: { timer: number; sentAt: number; forPlayback: boolean }
   private staleUntil = 0
   private toastTimer?: number
   private statusRetry?: number
@@ -136,9 +211,39 @@ export class Nearcast {
   private disposed = false
 
   constructor(platform: Platform = browserPlatform) {
+    initSpeakers(this.guestView)
     this.platform = platform
+    if (nativeEdition) {
+      this.mix = new RoomVolume((command) => this.send(command))
+      this.cinema = new CinemaController({
+        clock: this.clock,
+        send: (command) => !!this.view.info?.cinema && this.send(command),
+        packet: (frame) => {
+          const socket = this.socket
+          if (
+            this.view.phase !== 'online' ||
+            socket?.readyState !== WebSocket.OPEN ||
+            socket.bufferedAmount > 512 * 1024
+          )
+            return false
+          socket.send(frame)
+          return true
+        },
+        // The movie page has a persistent inline warning. A second fixed
+        // toast would cover the retry button on a small phone.
+        notify: (message) => {
+          if (typeof location === 'undefined' || location.hash !== '#cinema') this.notify(message, true)
+        },
+      })
+    }
     this.live = new LiveController({
       now: () => this.clock.now(),
+      macToken: () => this.auth?.token ?? '',
+      followsWindow: () => !!this.view.info?.nativeSync && this.view.followLive,
+      prepareListen: (sourceId) => {
+        if (nativeEdition && this.view.followLive && this.view.id && this.view.room)
+          this.followLiveCenter(this.view.room, this.view.id, sourceId)
+      },
       send: (command) => this.send(command),
       error: (message) => this.notify(message, true),
       binary: (packet) => {
@@ -151,7 +256,9 @@ export class Nearcast {
           socket.send(packet)
       },
     })
-    this.live.setDelay(this.view.delay)
+    this.live.setDelay(
+      nativeEdition ? liveOffset(this.view.liveDelay, this.view.liveCenter) : this.view.liveDelay,
+    )
     this.relay = (platform.createRelay ?? browserPlatform.createRelay)({
       now: () => this.clock.now(),
       token: () => this.auth?.token ?? '',
@@ -182,6 +289,7 @@ export class Nearcast {
     this.bluetooth = platform.bluetooth((peer) => this.update({ peer }))
     this.player = (platform.createPlayer ?? browserPlatform.createPlayer)({
       clock: this.clock,
+      waitForClock: true,
       output: platform.output,
       createContext: platform.audioContext,
       sourceURL: (id, signal) => this.sourceURL(id, signal),
@@ -192,7 +300,7 @@ export class Nearcast {
       },
     })
     this.player.setVolume(this.view.volume)
-    this.player.setDelay(this.view.delay)
+    this.player.setDelay(this.view.playlistDelay)
   }
 
   subscribe = (listener: () => void) => {
@@ -245,6 +353,15 @@ export class Nearcast {
   private async readInfo(): Promise<ServerInfo> {
     const info = await this.platform.files.info()
     if (info.version !== VERSION) throw new Error('协议版本不同，请刷新页面或更新主机')
+    this.live.historyMs = nativeEdition && info.nativeSync ? LIVE_HISTORY_MS : 5000
+    this.live.musicSync = info.musicSync === true
+    this.live.macMusic =
+      info.macMusic === true &&
+      !nativeInfo() &&
+      typeof location !== 'undefined' &&
+      location.hostname === '127.0.0.1' &&
+      location.protocol === 'http:'
+    this.live.center = nativeEdition && info.nativeSync ? this.view.liveCenter : undefined
     // A loopback guest uses the same HTTP endpoint as the console. Never publish
     // console-only fields to the guest view or promote an existing LAN visitor.
     if (!this.guestView && this.view.info?.local !== false && info.local) return info
@@ -253,7 +370,7 @@ export class Nearcast {
   start(resume = true) {
     return this.openRoom(resume)
   }
-  private async openRoom(resume: boolean, guestProblem?: string) {
+  private async openRoom(resume: boolean, guestProblem?: string, previousRoom?: string) {
     if (this.disposed || this.connecting || this.auth || this.view.phase === 'joining') return
     this.connecting = true
     const signal = this.lifetime.signal
@@ -262,23 +379,59 @@ export class Nearcast {
     try {
       info = await this.readInfo()
     } catch (error) {
-      if (!signal.aborted) this.update({ phase: 'failed', problem: friendlyError(error) })
+      if (!signal.aborted) {
+        if (previousRoom) this.resetPlayback()
+        this.update({ phase: 'failed', problem: friendlyError(error) })
+      }
       return
     } finally {
       if (!signal.aborted) this.connecting = false
     }
     if (signal.aborted) return
     if (!this.view.info) this.consoleAvailable = info.local
-    if (guestProblem !== undefined) {
-      this.update({ info, phase: 'join', problem: guestProblem })
-      return
-    }
     const saved = resume ? this.restore() : undefined
+    const restoreDevice = this.platform.files.restoreDevice?.bind(this.platform.files)
+    const allowed = !!info.remembered && !this.restoredDevice && !store.get('skipDevice')
+    // Retain a user-initiated listening session only while renewing a ticket
+    // in the same running room. A restarted host is a different room.
+    const continuing = !!previousRoom && previousRoom === info.roomId && allowed && !!restoreDevice
+    if (previousRoom && !continuing) this.resetPlayback()
     this.update({ info: saved?.guest ? guestInfo(info) : info })
     if (saved) {
       this.restoring = true
       this.connect(saved.auth)
-    } else if (info.local && info.code && !this.guestView) await this.join(this.name, info.code, true)
+    } else if (info.local && info.code && !this.guestView && !guestProblem)
+      await this.join(this.name, info.code, true)
+    else if (allowed && restoreDevice) {
+      this.update({ phase: 'joining' })
+      try {
+        const auth = await restoreDevice({
+          name: this.name,
+          kind: clientKind(),
+        })
+        if (signal.aborted) return
+        if (continuing && this.cinema?.waitingForPicker) {
+          // A device ticket has a new member ID. Never carry a file selection
+          // through a host restart, loss of trust or a different capability.
+          const verified =
+            info.tls && info.cinema ? await this.readInfo().catch(() => undefined) : undefined
+          if (signal.aborted) return
+          this.cinema.resolvePickerRenewal(
+            verified?.tls && verified.cinema && verified.remembered && verified.roomId === previousRoom
+              ? auth.id
+              : undefined,
+          )
+        }
+        this.restoredDevice = true
+        this.remember(auth, false)
+        this.connect(auth)
+      } catch (error) {
+        if (!signal.aborted) {
+          if (continuing) this.resetPlayback()
+          this.update({ phase: 'join', problem: friendlyError(error) })
+        }
+      }
+    } else if (guestProblem) this.update({ phase: 'join', problem: guestProblem })
     else this.update({ phase: 'join' })
   }
   async refreshInfo() {
@@ -288,7 +441,7 @@ export class Nearcast {
     // A room.code event or a later refresh may already have superseded this HTTP response.
     if (!signal.aborted && previous === this.view.info) this.update({ info })
   }
-  async join(name: string, code: string, host = false) {
+  async join(name: string, code: string, host = false, remember = false, permanent = false) {
     if (
       this.disposed ||
       this.connecting ||
@@ -301,9 +454,29 @@ export class Nearcast {
     const signal = this.lifetime.signal
     this.update({ phase: 'joining', problem: '' })
     try {
-      const auth = await this.platform.files.join({ name: name.trim(), code, host, kind: clientKind() })
+      const auth = await this.platform.files.join({
+        name: name.trim(),
+        code,
+        host,
+        kind: clientKind(),
+        ...(!host && remember && { remember: true }),
+        ...(!host &&
+          remember &&
+          permanent &&
+          this.view.info?.canRememberPermanently && { permanent: true as const }),
+      })
       if (signal.aborted) return
-      if (!host && this.view.info?.local) this.update({ info: guestInfo(this.view.info) })
+      if (!host && this.view.info) {
+        syncNativeCookies()
+        store.put('skipDevice', null)
+        this.update({
+          info: {
+            ...guestInfo(this.view.info),
+            remembered: remember,
+            permanent: remember && permanent && !!this.view.info.canRememberPermanently,
+          },
+        })
+      }
       store.put(this.guestView ? 'guestName' : 'name', name.trim())
       this.remember(auth, host)
       this.connect(auth)
@@ -344,6 +517,10 @@ export class Nearcast {
     socket.onmessage = (e) => {
       if (this.socket !== socket) return
       if (e.data instanceof ArrayBuffer) {
+        if (this.cinema && isMoviePacket(new Uint8Array(e.data))) {
+          this.cinema.receive(new Uint8Array(e.data))
+          return
+        }
         this.live.receive(e.data)
         return
       }
@@ -360,9 +537,15 @@ export class Nearcast {
           this.applyState(message.room)
           break
         case 'clock.pong':
-          if (this.wakeProbe?.sentAt === message.sentAt) this.clearWakeProbe()
+          this.lastClockReply = received
+          if (this.wakeProbe && message.sentAt >= this.wakeProbe.sentAt) this.clearWakeProbe()
+          const previous = this.view.clock
           this.clock.observe(message.sentAt, message.receivedAtServer, message.sentAtServer, received)
-          this.update({ clock: this.clock.stats() })
+          const clock = this.clock.stats()
+          this.update({ clock })
+          this.cinema?.clockChanged()
+          if (clock.samples && !previous.samples) this.live.reconnect(clock.offsetMs)
+          else this.live.calibrate(clock.offsetMs - previous.offsetMs)
           break
         case 'screen.signal':
           this.screen.receive(message.from, message.signal)
@@ -371,7 +554,13 @@ export class Nearcast {
           if (this.view.info?.local) this.update({ info: { ...this.view.info, code: message.code } })
           break
         case 'error':
+          if (message.request?.startsWith('cinema.')) this.cinema?.reject(message.request)
+          if (message.request?.startsWith('volume.')) this.mix?.rejected(message.request)
           if (message.liveId) this.live.reject(message.liveId, message.request)
+          if (message.request === 'live.follow' && message.code === 'rate') {
+            this.live.retryFollow()
+            break
+          }
           if (
             message.request === 'audio.enqueue' &&
             this.playlistWriter.reject(message.message, message.requestId)
@@ -414,13 +603,16 @@ export class Nearcast {
       // was replaced. Check its public version before asking for another PIN.
       const recheck = code === 4001 && !this.view.info?.local
       const problem = code === 4009 ? '该设备已在其他页面连接，请重新配对' : '会话已失效，请重新配对'
-      this.disconnect(problem, recheck ? 'loading' : 'join')
+      const previousRoom =
+        recheck && this.view.room && this.view.info?.remembered ? this.view.info.roomId : undefined
+      this.disconnect(problem, recheck ? 'loading' : 'join', !!previousRoom)
       if (renew) void this.start(false)
-      else if (recheck) void this.openRoom(false, problem)
+      else if (recheck) void this.openRoom(false, problem, previousRoom)
       return
     }
-    this.detach()
+    this.detach(true)
     if (!this.view.room && (timeout || this.failures >= FIRST_CONNECTION_RETRIES)) {
+      this.cinema?.resolvePickerRenewal()
       this.update({
         phase: 'failed',
         problem: timeout
@@ -455,29 +647,66 @@ export class Nearcast {
     clearTimeout(this.wakeProbe?.timer)
     this.wakeProbe = undefined
   }
+  pageCached() {
+    if (this.disposed || !this.auth || this.view.phase !== 'online') return
+    const socket = this.socket
+    this.socket = undefined
+    socket?.close()
+    this.detach()
+  }
   // A suspended mobile browser may present a dead connection as OPEN for minutes.
   // Probe once on resume, without silently restarting screen or application capture.
-  wake() {
-    if (this.disposed || !this.auth || this.wakeProbe || this.view.phase === 'failed') return
+  wake(reason?: 'networkRestored' | 'playbackStalled') {
+    if (this.disposed || !this.auth || this.view.phase === 'failed') return
+    if (!playbackPaused()) {
+      this.player.wake?.()
+      this.live.wake()
+    }
+    if (this.wakeProbe) {
+      if (reason) this.wakeProbe.forPlayback = true
+      return
+    }
     if (this.view.phase !== 'online') return this.retry()
     const socket = this.socket
     if (!socket) return
     const sentAt = localTime()
     const timer = window.setTimeout(() => {
+      const background = this.wakeProbe?.forPlayback
       this.wakeProbe = undefined
-      if (this.socket !== socket || (typeof document !== 'undefined' && document.hidden)) return
+      if (this.socket !== socket || (roomHidden() && !background)) return
       // Allow the previous socket to expire over the server's two 12 s heartbeats.
       this.staleUntil = Date.now() + 25000
       this.socket = undefined
       socket.close()
-      this.detach()
+      this.detach(true)
       this.retry()
     }, 5500)
-    this.wakeProbe = { timer, sentAt }
+    this.wakeProbe = { timer, sentAt, forPlayback: !!reason }
     this.send({ type: 'clock.ping', sentAt })
+    this.sampleClock(socket, [180, 480, 950])
+  }
+  private sampleClock(socket: WebSocket | undefined, times: number[]) {
+    for (const t of times)
+      window.setTimeout(() => {
+        if (this.socket === socket && !this.disposed) this.ping()
+      }, t)
   }
   ping = () => {
-    if (this.view.phase === 'online') this.send({ type: 'clock.ping', sentAt: localTime() })
+    if (this.view.phase !== 'online') return
+    const sentAt = localTime()
+    // A local mixer can keep delivering silent packets when a network goes
+    // dark without a close event. Reuse the room clock rather than polling
+    // audio amplitude or waking the CPU with an additional periodic timer.
+    const platform = nativeInfo()?.platform
+    if (
+      !this.wakeProbe &&
+      sentAt - this.lastClockReply >= 12000 &&
+      (platform === 'android' || platform === 'tv') &&
+      ((!playbackPaused() && hasActiveSink()) ||
+        (this.cinema?.listening && this.cinema.output.ready && !this.cinema.output.paused))
+    )
+      return this.wake('playbackStalled')
+    this.send({ type: 'clock.ping', sentAt })
   }
   private applyState(room: RoomState) {
     const old = this.view.room
@@ -491,6 +720,8 @@ export class Nearcast {
     if (me.name !== old?.members.find((m) => m.id === me.id)?.name)
       store.put(this.guestView ? 'guestName' : 'name', me.name)
     if (old?.screenOwnerId && old.screenOwnerId !== room.screenOwnerId) {
+      // A relay can end during its first buffer, before StreamView can unmount.
+      if (nativeEdition) this.live.setScreenDelay(undefined, 0)
       if (old.relayId) {
         this.clearSlide()
         this.relay.stop()
@@ -502,22 +733,30 @@ export class Nearcast {
     for (const peer of old?.members ?? []) {
       if (!room.members.some((member) => member.id === peer.id)) this.screen.removePeer(peer.id)
     }
+    if (nativeEdition && this.view.followLive) this.followLiveCenter(room, me.id)
     this.live.observe(room.live ?? [], me.id)
     this.draft.observe(room.items, me.id)
     this.playlistWriter.observe(room.audio)
     this.update({ phase: 'online', room, problem: '' })
+    if (this.view.info?.cinema) {
+      this.cinema?.observe(room, me.id)
+      this.mix?.observe(me)
+    }
+    if (this.view.info?.speakers) {
+      if (first) this.send({ type: 'speaker.configure', role: localRole(), allowHost: false })
+      if (first || me.speaker?.assigned !== old?.members.find((m) => m.id === me.id)?.speaker?.assigned)
+        applySpeakerAssignment(first ? undefined : me.speaker?.assigned)
+    }
     if (first) {
       clearTimeout(this.roomDeadline)
       this.restoring = false
+      this.restoredDevice = false
       this.clearWakeProbe()
       this.staleUntil = 0
       this.failures = this.duplicates = 0
+      this.lastClockReply = localTime()
       this.ping()
-      const signal = this.lifetime.signal
-      for (const t of [160, 400, 800, 1500])
-        window.setTimeout(() => {
-          if (!signal.aborted) this.ping()
-        }, t)
+      this.sampleClock(this.socket, [160, 400, 800, 1500])
       this.keepAlive = window.setInterval(this.ping, 5000)
     }
     if (room.relayId && room.relayId !== old?.relayId && room.screenOwnerId === this.auth?.id) {
@@ -540,7 +779,13 @@ export class Nearcast {
       preload.trackId === getNextTrack(room.audio)?.trackId
         ? preload.trackId
         : null
-    const key = [listening, readyFor, nextReadyFor].join('/')
+    // An early output needs advance notice to include the first sample.
+    // Keep automatic track boundaries unchanged and report no private route data.
+    const startLeadMs =
+      nativeEdition && this.view.info?.nativeSync && listening
+        ? Math.max(400, Math.min(7000, Math.ceil(playlistLeadMs() + 400 - this.view.playlistDelay)))
+        : undefined
+    const key = [listening, readyFor, nextReadyFor, startLeadMs].join('/')
     if (!force && this.lastStatus === key) return
     const current = room.members.find((m) => m.id === this.view.id)
     // An earlier status can still be in flight when a listener toggles twice.
@@ -551,12 +796,24 @@ export class Nearcast {
       current?.readyFor !== readyFor ||
       (current?.nextReadyFor ?? null) !== nextReadyFor
     ) {
-      if (!this.send({ type: 'audio.status', listening, readyFor, nextReadyFor })) return
+      if (
+        !this.send({
+          type: 'audio.status',
+          listening,
+          readyFor,
+          nextReadyFor,
+          ...(startLeadMs && { startLeadMs }),
+        })
+      )
+        return
     }
     this.lastStatus = key
   }
 
-  private detach() {
+  private detach(temporary = false, renewing = false) {
+    this.cinema?.detach(temporary || renewing)
+    this.mix?.detach()
+    applySpeakerAssignment()
     this.connecting = false
     clearTimeout(this.roomDeadline)
     this.clearWakeProbe()
@@ -566,16 +823,22 @@ export class Nearcast {
     this.transfer?.abort()
     this.lifetime.abort()
     this.lifetime = new AbortController()
+    const offset = temporary ? this.clock.stats().offsetMs : undefined
     this.clock.reset()
     this.lastStatus = ''
     this.update({ phase: 'reconnecting', clock: this.clock.stats(), frame: undefined })
     this.relay.stop()
     this.screen.stop()
     this.clearSlide()
-    this.player.suspend()
+    this.player.suspend(temporary)
+    this.live.suspend(offset)
+  }
+  private resetPlayback() {
+    this.cinema?.resolvePickerRenewal()
+    this.player.reset()
     this.live.reset()
   }
-  private disconnect(problem: string, phase: 'join' | 'loading' = 'join') {
+  private disconnect(problem: string, phase: 'join' | 'loading' = 'join', renewing = false) {
     const socket = this.socket
     this.socket = undefined
     socket?.close()
@@ -583,14 +846,28 @@ export class Nearcast {
     this.restoring = false
     this.failures = this.duplicates = 0
     this.staleUntil = 0
-    this.detach()
-    this.player.reset()
+    this.detach(false, renewing && !!this.view.info?.tls)
+    if (!renewing) this.resetPlayback()
     this.bluetooth.disconnect()
     this.draft.reset()
     store.put(this.sessionKey, null, true)
     this.update({ phase, room: undefined, id: undefined, problem, toast: undefined })
   }
   leave() {
+    if (this.view.info?.remembered && !this.view.info.local) {
+      // Suppress automatic re-entry even if the network vanished before logout.
+      store.put('skipDevice', '1')
+      void this.platform.files
+        .forgetDevice?.()
+        .then(syncNativeCookies)
+        .catch(() => {
+          if (nativeEdition && !this.auth && this.view.phase === 'join')
+            this.update({
+              problem: '已退出本机。未能确认主机已撤销授权，请让主机检查存储并更换配对码。',
+            })
+        })
+      this.update({ info: { ...this.view.info, remembered: false, permanent: false } })
+    }
     // A user can cancel after hello but before the first snapshot. Release the
     // session on that same socket rather than occupying a seat until expiry.
     try {
@@ -603,6 +880,46 @@ export class Nearcast {
     // must fetch a fresh code and never reuse a guest's session.
     if (this.consoleAvailable && this.view.info && !this.view.info.local)
       this.update({ info: { ...this.view.info, local: true } })
+  }
+  async rememberDevice(permanent = false) {
+    const info = this.view.info
+    const token = this.auth?.token
+    if (!token || !info?.deviceMemory || info.local || !this.platform.files.rememberDevice) return
+    const signal = this.lifetime.signal
+    await this.platform.files.rememberDevice(token, permanent)
+    syncNativeCookies()
+    if (signal.aborted) return
+    store.put('skipDevice', null)
+    await this.refreshInfo()
+    if (signal.aborted) return
+    if (!this.view.info?.remembered)
+      throw new Error(
+        nativeEdition
+          ? '未能保存授权，请检查本机安全存储和主机连接'
+          : '浏览器没有保留设备凭据，请允许此网站使用 Cookie',
+      )
+    this.notify(
+      this.view.info.permanent
+        ? '已永久记住，可随时在连接设置中撤销'
+        : this.view.info.deviceMemory === 'month'
+          ? '已记住此设备，30 天内可自动加入'
+          : '本次开房期间可自动加入',
+    )
+  }
+  async forgetDevice() {
+    const info = this.view.info
+    if (!info?.remembered || info.local || !this.platform.files.forgetDevice) return
+    const signal = this.lifetime.signal
+    await this.platform.files.forgetDevice()
+    syncNativeCookies()
+    if (signal.aborted || !this.view.info) return
+    store.put('skipDevice', '1')
+    this.update({ info: { ...this.view.info, remembered: false, permanent: false } })
+    this.notify(
+      nativeEdition
+        ? '已取消记住设备，下次打开房间时需重新配对'
+        : '已取消记住设备，关闭此标签页后需重新配对',
+    )
   }
   dispose() {
     if (this.disposed) return
@@ -617,6 +934,8 @@ export class Nearcast {
     this.screen.dispose()
     this.player.dispose()
     this.live.dispose()
+    this.cinema?.dispose()
+    this.mix?.dispose()
     this.draft.reset()
     this.listeners.clear()
     clearTimeout(this.toastTimer)
@@ -629,6 +948,10 @@ export class Nearcast {
       return false
     this.socket.send(JSON.stringify(command))
     return true
+  }
+  configureSpeaker(role: SpeakerRole, allowHost: boolean) {
+    setSpeakerRole(role)
+    if (this.view.info?.speakers) this.send({ type: 'speaker.configure', role, allowHost })
   }
   rename(name: string) {
     this.send({ type: 'member.rename', name: name.trim() })
@@ -647,11 +970,68 @@ export class Nearcast {
     this.update({ volume: value })
     store.put('volume', String(value))
   }
-  setDelay(ms: number) {
-    this.player.setDelay(ms)
-    this.live.setDelay(ms)
-    this.update({ delay: ms })
-    store.put('delay', String(ms))
+  setPlaylistDelay = (ms: number) => {
+    const value = nativeEdition
+      ? monitorOffset(ms, this.view.playlistCenter)
+      : adjustedMs(ms, audioRange.max, audioRange.min)
+    if (value === this.view.playlistDelay) return
+    this.player.setDelay(value)
+    this.update({ playlistDelay: value })
+    if (nativeEdition) this.reportAudio()
+    store.put(nativeEdition ? 'native.playlistDelay' : 'playlistDelay', String(value))
+  }
+  setLiveDelay = (ms: number) => {
+    const value = nativeEdition
+      ? monitorOffset(ms, this.view.liveCenter)
+      : adjustedMs(ms, audioRange.max, audioRange.min)
+    if (value === this.view.liveDelay) return
+    this.live.setDelay(nativeEdition ? liveOffset(value, this.view.liveCenter) : value)
+    this.update({ liveDelay: value })
+    store.put(nativeEdition ? 'native.liveDelay' : 'liveDelay', String(value))
+  }
+  setPlaylistCenter = (center: Center) => {
+    const playlistCenter = monitorCenter(center)
+    const playlistDelay = monitorOffset(this.view.playlistDelay, playlistCenter)
+    this.player.setDelay(playlistDelay)
+    this.update({ playlistCenter, playlistDelay })
+    this.reportAudio()
+    store.put('native.playlistDelay.center', String(playlistCenter))
+    store.put('native.playlistDelay', String(playlistDelay))
+  }
+  private followLiveCenter(room: RoomState, id: string, pending?: string) {
+    // A paired source already uses the picture clock. It must not shift
+    // independently playing application audio on this device.
+    const sources = (room.live ?? []).filter((s) => !s.music && s.ownerId !== this.live.screenOwner)
+    if (!sources.length && room.live?.some((s) => s.music)) return
+    const active = sources.filter(
+      (s) => s.listeners.includes(id) || s.ownerId === id || s.id === pending,
+    )
+    const refs = new Set((active.length ? active : sources).map((s) => s.centerMs ?? 3000))
+    const center = refs.size === 1 ? [...refs][0]! : 3000
+    if (this.view.liveCenter !== center || !this.view.followLive) this.applyLiveCenter(center, true)
+  }
+  followLive = () => {
+    if (!this.view.room || !this.view.id) return
+    store.put('native.liveDelay.center', null)
+    this.followLiveCenter(this.view.room, this.view.id)
+  }
+  setLiveCenter = (center: Center) => {
+    this.applyLiveCenter(center, false)
+    store.put('native.liveDelay.center', String(center))
+    store.put('native.liveDelay', String(this.view.liveDelay))
+    if (this.view.info?.nativeSync && this.live.count)
+      this.send({ type: 'sync.window', scope: 'live', centerMs: center })
+  }
+  private applyLiveCenter(center: Center, followLive: boolean) {
+    const liveCenter = monitorCenter(center)
+    const liveDelay = monitorOffset(
+      followLive ? Number(store.get('native.liveDelay')) : this.view.liveDelay,
+      liveCenter,
+    )
+    this.live.setDelay(liveOffset(liveDelay, liveCenter))
+    if (this.live.center !== undefined) this.live.center = liveCenter
+    this.update({ liveCenter, liveDelay, followLive })
+    this.live.reportFollow()
   }
   private clearSlide() {
     if (!this.slide) return
@@ -669,9 +1049,27 @@ export class Nearcast {
   }
   async startShare(audio: boolean, fps: number, mode: 'direct' | 'relay') {
     await this.screen.start({ audio: mode === 'direct' && audio, fps: mode === 'relay' ? 5 : fps })
-    if (!this.send({ type: 'screen.start', mode })) this.screen.stop()
+    if (
+      !this.send({
+        type: 'screen.start',
+        mode,
+        ...(nativeEdition &&
+          this.view.info?.nativeSync && {
+            centerMs: restoreMonitor(store.get('native.screen.send')).buffer,
+          }),
+      })
+    )
+      this.screen.stop()
   }
   relayTiming(owner: string | undefined, video = 0, audio = 0, withAudio = false) {
+    if (nativeEdition) {
+      this.relay.setDelay?.(video)
+      const switched = this.live.screenOwner !== owner
+      this.live.setScreenDelay(owner, audio - LIVE_LEAD_MS)
+      if (switched && this.view.followLive && this.view.room && this.view.id)
+        this.followLiveCenter(this.view.room, this.view.id)
+      return
+    }
     this.relay.setDelay?.(video + (withAudio ? LIVE_LEAD_MS : 0))
     this.live.setScreenDelay(owner, audio)
   }
@@ -681,10 +1079,20 @@ export class Nearcast {
     if (room.relayId) {
       this.update({ frame: null, screen: { phase: 'connecting', stream: null, viewers: 0 } })
       this.relay.watch(room.relayId)
+      if (nativeEdition) {
+        const timing = restoreMonitor(store.get('native.screen.watch'))
+        const center = room.screenCenter ?? timing.buffer
+        this.relayTiming(
+          room.screenOwnerId,
+          center + monitorOffset(timing.video, center),
+          center + monitorOffset(timing.audio, center),
+        )
+      }
     } else this.screen.watch(room.screenOwnerId)
   }
   stopShare() {
-    this.live.setScreenDelay(undefined, 0)
+    if (nativeEdition) this.relayTiming(undefined)
+    else this.live.setScreenDelay(undefined, 0)
     if (this.view.screen.phase === 'sharing' || this.view.room?.screenOwnerId === this.view.id)
       this.send({ type: 'screen.stop' })
     this.clearSlide()
@@ -712,6 +1120,7 @@ export class Nearcast {
   }
 
   async download(file: FileEntry) {
+    if (this.auth && nativeDownload(file, this.auth.token)) return
     const signal = this.lifetime.signal
     if (file.segmented) {
       const address = await this.sourceURL(file.id, signal)

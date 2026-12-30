@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="lan.nearcast.fixture.getcontent">
+    <application android:allowBackup="false"
+        android:label="QA_LABEL" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".Picker" android:exported="true" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+        <provider android:name=".Picker$Video" android:authorities="lan.nearcast.fixture.getcontent"
+            android:exported="false" android:grantUriPermissions="true" />
+    </application>
+</manifest>

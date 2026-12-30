@@ -65,3 +65,15 @@ test('audio · two low-latency samples recover from a clock step', () => {
   clock.observe(20, 2_021, 2_021, 22)
   assert.equal(clock.now(), 2_000)
 })
+
+test('audio · wake probes correct a 50 ms step without following a pair of slow packets', () => {
+  const clock = new RoomClock(() => 0)
+  for (let t = 0; t < 10; t++) clock.observe(t, t, t, t)
+  clock.observe(10, 110, 110, 110)
+  clock.observe(120, 220, 220, 220)
+  assert.equal(clock.now(), 0)
+  clock.observe(300, 351, 351, 302)
+  assert.equal(clock.now(), 0)
+  clock.observe(500, 551, 551, 502)
+  assert.equal(clock.now(), 50)
+})

@@ -275,12 +275,17 @@ test('v3 实时音频、分段播放、证书入口可共存，协议不会混�
   assert.deepEqual(media.getNextTrack(state.audio), track)
   const source = { type: 'live.publish', id, source: 'tab', label: '浏览器' } as const
   const listen = { type: 'live.listen', id, enabled: true } as const
-  for (const command of [source, listen, { type: 'live.stop', id }])
+  for (const command of [source, { ...source, music: true }, listen, { type: 'live.stop', id }])
     assert.deepEqual(protocol.command.parse(command), command)
+  const music = { ...event, room: { ...state, live: [{ ...state.live![0], music: true }] } }
+  assert.deepEqual(protocol.serverEvent.parse(music), music)
   for (const invalid of [
     { ...source, id: id.toUpperCase() },
     { ...source, ownerId },
     { ...source, source: 'unknown' },
+    { ...source, music: false },
+    { ...source, music: 'true' },
+    { ...listen, music: true },
     { ...listen, listenerId },
     { ...listen, enabled: 1 },
   ])
@@ -420,9 +425,45 @@ test('非法缓存名回退到有效名称，重命名未经服务端确认不�
   const client = new controller.Nearcast()
   t.after(() => client.dispose())
   assert.ok(protocol.deviceName.safeParse(client.name).success)
+  assert.deepEqual(
+    writes.mock.calls.map((call) => call.arguments),
+    [['native.room.limit', '100']],
+  )
+  writes.mock.resetCalls()
   t.mock.method(client, 'send', () => true)
   client.rename('等待服务端确认')
   assert.equal(writes.mock.callCount(), 0)
+})
+
+test('浏览器分别保存曲目和实时声音的档位与偏移，不覆盖旧版设置', (t) => {
+  withLocalAddress(t)
+  const legacy = { delay: '450', liveDelay: '900', playlistDelay: '-700' }
+  const prefs = new Map(Object.entries(legacy))
+  t.mock.method(store, 'get', (key: string) => prefs.get(key) ?? null)
+  t.mock.method(store, 'put', (key: string, value: string | null) => {
+    if (value === null) prefs.delete(key)
+    else prefs.set(key, value)
+  })
+  const client = new controller.Nearcast()
+  t.after(() => client.dispose())
+  const timing = (c: controller.Nearcast) => {
+    const { playlistCenter, playlistDelay, liveCenter, liveDelay, followLive } = c.snapshot()
+    return [playlistCenter, playlistDelay, liveCenter, liveDelay, followLive]
+  }
+  assert.deepEqual(timing(client), [3000, 0, 3000, 0, true])
+  client.setPlaylistCenter(5000)
+  client.setPlaylistDelay(-5230)
+  client.setLiveCenter(1000)
+  client.setLiveDelay(934)
+  assert.deepEqual(timing(client), [5000, -5000, 1000, 950, false])
+  const restored = new controller.Nearcast()
+  t.after(() => restored.dispose())
+  assert.deepEqual(timing(restored), timing(client))
+  restored.setPlaylistCenter(1000)
+  restored.setLiveCenter(5000)
+  restored.setLiveDelay(5100)
+  assert.deepEqual(timing(restored), [1000, -1000, 5000, 5000, false])
+  for (const [key, value] of Object.entries(legacy)) assert.equal(prefs.get(key), value)
 })
 
 test('等待房间信息或配对返回期间关闭页面，迟到响应不得创建连接', async (t) => {

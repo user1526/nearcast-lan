@@ -33,7 +33,7 @@ function section(data: DataView, offset: number, length = data.byteLength - offs
   return new DataView(data.buffer, data.byteOffset + offset, length)
 }
 
-function text(data: DataView, start: number, count: number): string {
+export function text(data: DataView, start: number, count: number): string {
   const block = section(data, start, count)
   return String.fromCharCode(...new Uint8Array(block.buffer, block.byteOffset, count))
 }
@@ -45,7 +45,7 @@ function uint64(data: DataView, offset: number): number {
 }
 
 /** Iterate a single level only. Limit box counts even inside small metadata. */
-function children(data: DataView, skip = 0): Atom[] {
+export function children(data: DataView, skip = 0): Atom[] {
   const result: Atom[] = []
   for (let pos = skip; pos < data.byteLength;) {
     const length = data.getUint32(pos)
@@ -57,13 +57,13 @@ function children(data: DataView, skip = 0): Atom[] {
   return result
 }
 
-function optional(list: Atom[], tag: string): DataView | undefined {
+export function optional(list: Atom[], tag: string): DataView | undefined {
   const matches = list.filter((box) => box.tag === tag)
   requireValid(matches.length <= 1)
   return matches[0]?.body
 }
 
-function one(list: Atom[], tag: string): DataView {
+export function one(list: Atom[], tag: string): DataView {
   const data = optional(list, tag)
   requireValid(data)
   return data
@@ -84,7 +84,7 @@ function descriptor(data: DataView, at: number, expectedTag: number): DataView {
   throw new UnsupportedM4a()
 }
 
-function aacFormat(stsd: DataView) {
+export function aacFormat(stsd: DataView) {
   requireValid(stsd.getUint32(0) === 0 && stsd.getUint32(4) === 1)
   const entries = children(stsd, 8)
   requireValid(entries.length === 1)
@@ -115,7 +115,7 @@ function aacFormat(stsd: DataView) {
   return { rate, channels, frequency }
 }
 
-function mediaClock(header: DataView, baseSize: number) {
+export function mediaClock(header: DataView, baseSize: number) {
   const version = header.getUint32(0)
   requireValid(version === 0 || version === 0x01000000)
   requireValid(header.byteLength >= baseSize + (version ? 12 : 0))

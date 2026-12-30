@@ -18,7 +18,7 @@ function install({ skew, rate }) {
   const origin = performance.timeOrigin
   Object.defineProperty(performance, 'timeOrigin', { value: origin + skew })
   const now = () => origin + performance.now()
-  let analyser, gain
+  let analyser
   const starts = []
   const sources = new WeakMap()
   // A newly measured clock can replace a still pending start. Exclude only
@@ -28,14 +28,24 @@ function install({ skew, rate }) {
     const item = sources.get(this)
     const at = this.context.currentTime
     const result = stop.apply(this, arguments)
-    if (item && Math.max(when, at) < item.when) item.cancelledAt = at
+    if (item) {
+      item.stoppedAt = at
+      item.stopLatency = ((this.context.outputLatency || 0) + (this.context.baseLatency || 0)) * 1000
+      if (Math.max(when, at) < item.when) item.cancelledAt = at
+    }
     return result
   }
   const connect = GainNode.prototype.connect
+  const mobileBuses = new WeakSet()
+  const mediaConnect = MediaElementAudioSourceNode.prototype.connect
+  MediaElementAudioSourceNode.prototype.connect = function (destination) {
+    if (this.mediaElement.loop && this.mediaElement.src.startsWith('blob:')) mobileBuses.add(destination)
+    return mediaConnect.apply(this, arguments)
+  }
   GainNode.prototype.connect = function (destination) {
     const result = connect.apply(this, arguments)
-    if (destination === this.context.destination) {
-      gain = this
+    if (destination instanceof MediaStreamAudioDestinationNode) mobileBuses.add(this)
+    if (destination === this.context.destination || mobileBuses.has(destination)) {
       analyser = this.context.createAnalyser()
       analyser.fftSize = 32768
       connect.call(this, analyser)
@@ -79,7 +89,11 @@ function install({ skew, rate }) {
     analyser.getFloatTimeDomainData(samples)
     const ctx = analyser.context
     const at = now()
-    const scale = gain.gain.value / 16
+    // The last gain node is now the browser/native routing gate. Compare
+    // the samples with the listener's actual playlist volume instead.
+    const volume = document.querySelector('.local-audio input[aria-label="本机音量"]').valueAsNumber
+    if (volume !== 80) throw new Error('播放列表初始音量不符合测试条件')
+    const scale = volume / 100 / 16
     const threshold = ((a + b) / 2) * scale
     const change = samples.findIndex((v, i) => i > 300 && v > threshold)
     if (change < 512 || change > samples.length - 512) {
@@ -161,7 +175,7 @@ async function join(h, peer, code) {
   }
   await page.getByRole('navigation').getByRole('button', { name: '音频同播', exact: true }).click()
   if (peer.delay) {
-    const adjust = page.getByLabel('延迟微调')
+    const adjust = page.getByRole('slider', { name: '延迟微调' })
     await adjust.fill(String(peer.delay))
     assert.equal(await adjust.inputValue(), String(peer.delay))
   }
@@ -194,7 +208,7 @@ const h = await harness()
 try {
   const peers = await Promise.all([
     create(h, '主机', 0, 1360),
-    create(h, '客厅平板', 3150, 1024, 96000, 120),
+    create(h, '客厅平板', 3150, 1024, 96000, 150),
     create(h, '手机', -4800, 390, 44100, -100),
   ])
   const [host, tablet, phone] = peers
@@ -276,6 +290,7 @@ try {
     assert.deepEqual(
       starts.map((s) => s.code),
       [1, 2, 3],
+      p.name + ' ' + JSON.stringify(starts),
     )
     assert.ok(starts[2].lead > 2400)
   }
@@ -286,6 +301,7 @@ try {
     assert.deepEqual(
       starts.map((s) => s.code),
       [1, 2, 3],
+      p.name + ' ' + JSON.stringify(starts),
     )
     assert.equal(p.downloads.length, p === host ? 3 : 4)
   }

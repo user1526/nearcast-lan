@@ -3,13 +3,14 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { createServer } from 'node:net'
 import { X509Certificate, createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import WebSocket from 'ws'
 import { unzipSync } from 'fflate'
 import { silence } from './integration-fixtures.ts'
 import { serverInfo, credentials, serverEvent, VERSION } from '../shared/protocol.ts'
+import { listenWeb } from '../server/transport.ts'
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'))
 const sums = (await readFile('release/SHA256SUMS-' + version + '.txt', 'utf8')).trim().split('\n')
@@ -31,16 +32,91 @@ for (const key of Object.keys(source)) {
   assert.match(key, /^Nearcast-source\//)
   assert.doesNotMatch(
     key,
-    /(?:^|\/)(?:node_modules|release|dist|artifacts|\.\.|\.env|\.git)(?:$|\/)|\.(?:pem|key|pfx|cer|crt|p12)$/i,
+    /(?:^|\/)(?:node_modules|release|release-archive|local-installations|rollback|dist|artifacts|\.\.|\.env|\.git|\.local)(?:$|\/)|\.(?:pem|key|pfx|cer|crt|p12|keystore|jks|apk|exe)$/i,
   )
 }
 for (const file of [
   'README.md',
   'package-lock.json',
   'scripts/package.mjs',
+  'scripts/receiver.mjs',
+  'shared/receiver-node.ts',
+  'tests/receiver-sdk.test.ts',
+  'tests/receiver-capacity.mjs',
+  'tests/native-browser.mjs',
+  'tests/music-sync07.mjs',
+  'tests/file-music.test.ts',
+  'tests/music-browser07.mjs',
+  'tests/cinema-browser07.mjs',
+  'client/live/file.ts',
+  'client/live/process.ts',
+  'client/cinema/browser-output.ts',
+  'server/mac-music.ts',
+  'native/macos/Nearcast.m',
+  'native/macos/Nearcast.icns',
+  'native/macos/tap.m',
+  'native/macos/standalone.h',
+  'native/macos/Info.plist',
+  'native/macos/compile.mjs',
+  'native/macos/build.mjs',
+  'docs/macos-0.7.md',
+  'docs/windows-native-0.7.md',
+  'docs/windows-app-audio-0.7.md',
+  'docs/android-background-0.7.md',
+  'docs/requirements-0.7.md',
+  'tests/native-android-checks.mjs',
+  'tests/native-room-checks.mjs',
+  'tests/native-receiver-checks.mjs',
+  'tests/speakers.test.ts',
+  'tests/television.mjs',
+  'docs/receivers.md',
+  'docs/native-qa.md',
+  'docs/native-requirements.md',
+  'docs/android-client.md',
+  'docs/television.md',
+  'docs/tv-outputs.png',
+  'docs/windows.md',
+  'docs/ios-plan.md',
+  'docs/macos-plan.md',
   'scripts/launchers/启动邻享.command',
   'tests/browser.mjs',
   'tests/playlist-browser.mjs',
+  'tests/device-browser.mjs',
+  'tests/device.test.ts',
+  'shared/timing.ts',
+  'client/ui/delay-control.tsx',
+  'client/ui/delay-control.css',
+  'client/audio/playback-session.ts',
+  'client/audio/native-sink.ts',
+  'client/audio/render-clock.ts',
+  'client/audio/receiver-processor.ts',
+  'client/live/controller.ts',
+  'tests/live-engine.test.ts',
+  'client/ui/speakers.tsx',
+  'client/tv.ts',
+  'client/native.ts',
+  'shared/speakers.ts',
+  'native/windows/Main.cs',
+  'native/windows/build.ps1',
+  'native/windows/test.ps1',
+  'native/windows/Nearcast.manifest',
+  'native/windows/Nearcast.exe.config',
+  'native/android/app/src/tv/AndroidManifest.xml',
+  'native/android/app/src/tv/java/lan/nearcast/TvRoomActivity.java',
+  'native/android/app/src/main/java/lan/nearcast/RoomActivity.java',
+  'native/android/app/src/main/java/lan/nearcast/RoomHttp.java',
+  'native/android/app/src/main/java/lan/nearcast/PcmMixer.java',
+  'native/android/app/src/main/java/lan/nearcast/AudioOutputDialog.java',
+  'native/android/app/src/main/java/lan/nearcast/RoomPlaybackService.java',
+  'native/android/tests/receiver-cancel.mjs',
+  'native/android/tests/receiver-device.mjs',
+  'native/android/tests/receiver-emulator.mjs',
+  'native/android/tests/receiver-pair.mjs',
+  'native/android/build.mjs',
+  'native/android/build.ps1',
+  'native/android/tools/MergeManifest.java',
+  'server/devices.ts',
+  'server/windows-tls.ts',
   'tests/screen-sync.mjs',
   'tests/private-slide.mjs',
   'client/ui/private-slide.tsx',
@@ -82,6 +158,11 @@ for (const file of [
   'native/android/app/src/main/assets/THIRD-PARTY-NOTICES.txt',
   'native/android/build.sh',
   'native/android/tests/device.mjs',
+  'native/android/tests/build-signals.mjs',
+  'docs/android-speakers.png',
+  'docs/windows-home.png',
+  'docs/windows-outputs.png',
+  'docs/tv-speakers.png',
   'scripts/launchers/启动邻享-HTTP.command',
   'server/main.ts',
   'client/main.tsx',
@@ -89,28 +170,15 @@ for (const file of [
 ]) {
   assert.deepEqual(Buffer.from(source['Nearcast-source/' + file]), await readFile(file), file)
 }
-const ios = unzipSync(await readFile('release/Nearcast-iOS-' + version + '.zip'))
-assert.ok(ios['Nearcast-iOS/native/ios/Nearcast.xcodeproj/project.pbxproj'])
-assert.ok(ios['Nearcast-iOS/docs/ios.md'])
-for (const [file, bytes] of Object.entries(ios)) {
-  assert.match(
-    file,
-    /^Nearcast-iOS\/(native\/ios\/(?!Tests\/).+\.(swift|pbxproj|xcconfig|plist|entitlements|xcscheme)|docs\/ios.md)$/,
-  )
-  assert.deepEqual(bytes, source[file.replace('Nearcast-iOS/', 'Nearcast-source/')])
-}
 const mobile = process.argv.includes('--mobile')
 const files = unzipSync(
   await readFile('release/Nearcast-' + (mobile ? 'mobile-' : '') + version + '.zip'),
 )
-for (const name of [
-  'Nearcast',
-  'Nearcast-source',
-  'Nearcast-iOS',
-  ...(mobile ? ['Nearcast-mobile'] : []),
-])
+for (const name of ['Nearcast', 'Nearcast-source', ...(mobile ? ['Nearcast-mobile'] : [])])
   assert.ok(verified.has(name + '-' + version + '.zip'))
-if (mobile) assert.ok(verified.has('Nearcast-Android-' + version + '.apk'))
+if (mobile)
+  for (const flavor of ['Android', 'TV'])
+    assert.ok(verified.has('Nearcast-' + flavor + '-' + version + '.apk'))
 const expected = [
   'app/host.mjs',
   'dist/index.html',
@@ -118,8 +186,9 @@ const expected = [
   'dist/app.css',
   'dist/mark.svg',
   'dist/live-processor.js',
+  'dist/receiver-processor.js',
   '启动邻享-HTTP.command',
-  ...(mobile ? ['dist/nearcast-android.apk'] : []),
+  ...(mobile ? ['dist/nearcast-android.apk', 'dist/nearcast-tv.apk'] : []),
   '启动邻享.command',
   '使用说明.txt',
   'Start-Nearcast.cmd',
@@ -139,7 +208,22 @@ const tmp = await mkdtemp(join(tmpdir(), 'nearcast-check-'))
 const dir = join(tmp, 'Nearcast')
 const secure = process.argv.includes('--https') || process.argv.includes('--launcher')
 const launcher = secure || process.argv.includes('--http')
+const windowsLauncher = launcher && process.platform === 'win32'
 let server
+async function stopTestHost() {
+  if (server?.pid && server.exitCode === null && server.signalCode === null) {
+    const closed = once(server, 'exit', { signal: AbortSignal.timeout(5000) })
+    // The Windows launcher waits for its child. Close only this isolated test process tree.
+    if (windowsLauncher)
+      execFileSync(
+        join(process.env.SystemRoot, 'System32', 'taskkill.exe'),
+        ['/PID', String(server.pid), '/T', '/F'],
+        { windowsHide: true, stdio: 'ignore' },
+      )
+    else server.kill('SIGTERM')
+    await closed
+  }
+}
 try {
   for (const [name, data] of Object.entries(files)) {
     const destination = join(tmp, name)
@@ -147,43 +231,60 @@ try {
     await writeFile(destination, data, { mode: /\.(command|sh)$/.test(name) ? 0o755 : 0o644 })
   }
   const reserve = createServer()
-  reserve.listen(0, '127.0.0.1')
-  await once(reserve, 'listening')
-  const { port } = reserve.address()
+  const port = await listenWeb(reserve, '127.0.0.1')
   await new Promise((resolve) => reserve.close(resolve))
-  const args = launcher
-    ? process.platform === 'darwin'
-      ? [join(dir, secure ? '启动邻享.command' : '启动邻享-HTTP.command')]
-      : [join(dir, secure ? 'Start-Nearcast.sh' : 'Start-Nearcast-HTTP.sh')]
-    : [process.execPath, join(dir, 'app', 'host.mjs')]
+  const args = windowsLauncher
+    ? [process.env.ComSpec, '/d', '/c', secure ? 'Start-Nearcast.cmd' : 'Start-Nearcast-HTTP.cmd']
+    : launcher
+      ? process.platform === 'darwin'
+        ? [join(dir, secure ? '启动邻享.command' : '启动邻享-HTTP.command')]
+        : [join(dir, secure ? 'Start-Nearcast.sh' : 'Start-Nearcast-HTTP.sh')]
+      : [process.execPath, join(dir, 'app', 'host.mjs')]
   // Start outside the project with no NODE_PATH. No system browser or real data.
-  const env = { ...process.env, NEARCAST_PORT: String(port), NEARCAST_NO_OPEN: '1' }
+  const env = {
+    ...process.env,
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
+    NEARCAST_PORT: String(port),
+    NEARCAST_NO_OPEN: '1',
+  }
   for (const key of ['NODE_PATH', 'NODE_OPTIONS', 'NEARCAST_TLS_KEY', 'NEARCAST_TLS_CERT'])
     delete env[key]
-  server = spawn(args[0], args.slice(1), { cwd: tmp, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  let url = 'http://127.0.0.1:' + port
-  let log = ''
-  const signal = AbortSignal.timeout(secure ? 35000 : 12000)
-  await new Promise((resolve, reject) => {
-    server.stdout.on('data', (chunk) => {
-      log += chunk.toString()
-      const control = log.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
-      if (secure && control && log.includes('Ctrl+C')) url = control
-      if (log.includes(url) && (!secure || log.includes('Ctrl+C'))) resolve()
+  async function startTestHost() {
+    server = spawn(args[0], args.slice(1), {
+      cwd: windowsLauncher ? dir : tmp,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     })
-    server.stderr.on('data', (chunk) => console.error(chunk.toString().trim()))
-    server.once('error', reject)
-    server.once('exit', () => reject(new Error('运行包未能启动')))
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-  })
-  const headers = { 'X-Nearcast': '1', Origin: url }
+    let url = 'http://127.0.0.1:' + port
+    let log = ''
+    const signal = AbortSignal.timeout(secure ? 35000 : 12000)
+    await new Promise((resolve, reject) => {
+      server.stdout.on('data', (chunk) => {
+        log += chunk.toString()
+        const control = log.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+        if (secure && control && log.includes('Ctrl+C')) url = control
+        if (log.includes(url) && (!secure || log.includes('Ctrl+C'))) resolve()
+      })
+      server.stderr.on('data', (chunk) => console.error(chunk.toString().trim()))
+      server.once('error', reject)
+      server.once('exit', () => reject(new Error('运行包未能启动')))
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    const headers = { 'X-Nearcast': '1', Origin: url }
+    return { url, log, signal, headers }
+  }
+  const { url, log, signal, headers } = await startTestHost()
   for (const asset of [
     '',
     'app.js',
     'app.css',
     'mark.svg',
     'live-processor.js',
-    ...(mobile ? ['nearcast-android.apk'] : []),
+    'receiver-processor.js',
+    ...(mobile ? ['nearcast-android.apk', 'nearcast-tv.apk'] : []),
   ]) {
     const result = await fetch(url + '/' + asset, { signal })
     assert.equal(result.status, 200)
@@ -203,6 +304,21 @@ try {
     assert.equal(binary.headers.get('content-encoding'), null)
   }
   const info = serverInfo.parse(await (await fetch(url + '/api/info', { headers, signal })).json())
+  const caps = await (await fetch(url + '/api/v1/capabilities', { signal })).json()
+  assert.equal(caps.protocol, VERSION)
+  assert.equal(caps.native.bridge, 1)
+  assert.equal(!!caps.downloads.tv, mobile)
+  assert.equal(!!info.tv, mobile)
+  assert.equal(info.speakers, true)
+  const tv = await fetch(url + '/nearcast-tv.apk', { signal, method: 'HEAD' })
+  assert.equal(tv.status, mobile ? 200 : 404)
+  if (mobile) {
+    assert.equal(tv.headers.get('content-disposition'), 'attachment; filename="nearcast-tv.apk"')
+    assert.deepEqual(
+      Buffer.from(files['Nearcast/dist/nearcast-tv.apk']),
+      await readFile('release/Nearcast-TV-' + version + '.apk'),
+    )
+  }
   assert.equal(info.lan, launcher)
   assert.equal(!!info.android, mobile)
   assert.equal(info.tls, secure)
@@ -217,6 +333,8 @@ try {
     )
     assert.equal(root.fingerprint256, info.certificate.fingerprint)
     assert.ok(root.ca && log.includes(root.fingerprint256))
+    assert.ok(info.leafFingerprint && log.includes(info.leafFingerprint))
+    assert.notEqual(info.leafFingerprint, root.fingerprint256)
     assert.ok(
       info.addresses.every((addr) => addr.startsWith('https://') && new URL(addr).port === String(port)),
     )
@@ -272,6 +390,21 @@ try {
   assert.equal(automatic.trackId, tracks[1].trackId)
   ws.close()
   await once(ws, 'close', { signal })
+  if (secure && process.argv.includes('--android-browser')) {
+    const { androidRemember } = await import('./https-phone.mjs')
+    await androidRemember(url, info, join(tmp, 'phone-profile'), async () => {
+      await stopTestHost()
+      const next = await startTestHost()
+      const restored = serverInfo.parse(
+        await (
+          await fetch(next.url + '/api/info', { headers: next.headers, signal: next.signal })
+        ).json(),
+      )
+      assert.notEqual(restored.roomId, info.roomId)
+      assert.equal(restored.certificate?.fingerprint, info.certificate.fingerprint)
+      assert.deepEqual(restored.addresses, info.addresses)
+    })
+  }
   if (secure && process.argv.includes('--phone')) {
     const { phoneHTTPS } = await import('./https-phone.mjs')
     await phoneHTTPS(url, info)
@@ -281,10 +414,6 @@ try {
       (launcher ? '、实际启动脚本' : ''),
   )
 } finally {
-  if (server?.pid && server.exitCode === null && server.signalCode === null) {
-    const closed = once(server, 'exit', { signal: AbortSignal.timeout(5000) })
-    server.kill('SIGTERM')
-    await closed
-  }
+  await stopTestHost()
   await rm(tmp, { recursive: true, force: true })
 }

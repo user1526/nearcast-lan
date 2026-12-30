@@ -1,0 +1,127 @@
+.delay-control {
+  container-type: inline-size;
+  margin: 8px 0;
+}
+.time-window {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: #405149;
+  font-weight: 500;
+  font-size: 13px;
+  margin: 12px 0;
+}
+.time-presets {
+  flex: 1 1 180px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--soft);
+  gap: 2px;
+}
+.time-presets button {
+  font-size: 13px;
+  min-height: 36px;
+  border-radius: 8px;
+  touch-action: manipulation;
+  color: var(--primary);
+  background: transparent;
+}
+.time-presets button[aria-pressed='true'] {
+  color: white;
+  background: var(--primary);
+}
+.time-presets button:focus-visible {
+  outline: 3px solid #d88400;
+  outline-offset: 2px;
+}
+@media (any-pointer: coarse) {
+  .time-presets button {
+    min-height: 42px;
+  }
+}
+.delay-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content var(--reset-width, 36px);
+  align-items: center;
+  gap: 4px 8px;
+  color: #405149;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.delay-row > label {
+  font-weight: 500;
+}
+.delay-row > input[type='range'] {
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+}
+.delay-row > output {
+  text-align: right;
+  min-width: 62px;
+  white-space: nowrap;
+}
+.delay-row > .tool {
+  width: var(--reset-width, 36px);
+  height: 36px;
+  touch-action: manipulation;
+}
+.delay-steps {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr 1.15fr 0.85fr;
+  gap: 6px;
+}
+.timing-step {
+  min-height: 36px;
+  color: var(--primary);
+  background: var(--mint);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  touch-action: manipulation;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+.timing-step:enabled:hover {
+  background: #d4eade;
+}
+.timing-step:disabled {
+  background: var(--soft);
+  color: var(--muted);
+}
+.delay-row input[type='range']:disabled {
+  cursor: not-allowed;
+}
+@container (min-width: 540px) {
+  .delay-row {
+    grid-template-columns: max-content minmax(0, 1fr) max-content 240px var(--reset-width, 36px);
+  }
+  .delay-steps {
+    grid-column: 4;
+    grid-row: 1;
+  }
+}
+@container (max-width: 285px) {
+  .delay-row {
+    grid-template-columns: 1fr auto var(--reset-width, 36px);
+  }
+  .delay-row > input[type='range'] {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    min-height: 28px;
+  }
+}
+@media (any-pointer: coarse) {
+  .delay-row {
+    --reset-width: 44px;
+  }
+  .delay-row button,
+  .delay-row > input[type='range'] {
+    min-height: 44px;
+  }
+}

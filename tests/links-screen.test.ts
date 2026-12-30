@@ -276,9 +276,31 @@ test('screen: insecure capture and rejected picker have clear errors and no sile
   await assert.rejects(new BrowserCapture().capture({ audio: false, fps: 999 }), {
     name: 'NotAllowedError',
   })
-  assert.deepEqual(picker.mock.calls.at(-1)?.arguments, [
-    { video: { frameRate: { ideal: 60, max: 60 } }, audio: false },
-  ])
+  const options = {
+    video: { frameRate: { ideal: 60, max: 60 } },
+    windowAudio: 'window',
+    selfBrowserSurface: 'exclude',
+    surfaceSwitching: 'exclude',
+  }
+  assert.deepEqual(
+    picker.mock.calls.map((call) => call.arguments),
+    [
+      [
+        {
+          ...options,
+          audio: {
+            channelCount: 2,
+            echoCancellation: false,
+            autoGainControl: false,
+            noiseSuppression: false,
+            suppressLocalAudioPlayback: true,
+            restrictOwnAudio: true,
+          },
+        },
+      ],
+      [{ ...options, audio: false }],
+    ],
+  )
 })
 
 test('screen: malformed SDP and timeout each close their own connection and permit another try', async (t) => {

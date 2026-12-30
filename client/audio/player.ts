@@ -7,8 +7,15 @@ import {
   type AudioTrack,
 } from '../../shared/media.ts'
 import type { RoomClock } from './clock.ts'
+import { renderContext } from './render-context.ts'
+import { audioRange } from '../../shared/timing.ts'
+import { nativeEdition } from '../../shared/edition.ts'
+import { nativeInfo } from '../native.ts'
+import { nativeLatency } from './native-sink.ts'
+import { PlaylistClock, samePlayback } from './playlist-clock.ts'
 import { TrackCache } from './cache.ts'
 import { browserOutput, type AudioOutputAdapter } from './output.ts'
+import { PlaybackOutput, outputLatencySeconds, playbackPaused } from './playback-session.ts'
 import { HARD_DRIFT_MS, SOFT_DRIFT_MS, Voice, type ScheduledVoice, type Placement } from './voice.ts'
 import { StreamAsset, StreamVoice } from './stream.ts'
 import { PcmAsset } from './pcm.ts'
@@ -34,6 +41,7 @@ export interface PlayerStatus {
 
 export interface PlayerOptions {
   clock: RoomClock
+  waitForClock?: boolean
   load: (id: string, signal: AbortSignal) => Promise<ArrayBuffer>
   sourceURL?: (id: string, signal: AbortSignal) => Promise<string>
   onChange: (status: PlayerStatus) => void
@@ -50,48 +58,33 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-function latencyMs(context: AudioContext): number {
-  // Missing estimates are common, especially on mobile Safari.
-  const seconds = [context.baseLatency, context.outputLatency].reduce(
-    (total, v) => total + (Number.isFinite(v) && v > 0 ? v : 0),
-    0,
-  )
-  return Math.min(seconds * 1000, 2000)
-}
-
-function samePlayback(a: AudioTimeline, b: AudioTimeline): boolean {
-  return (
-    a.trackId === b.trackId &&
-    a.durationMs === b.durationMs &&
-    !!a.segmented === !!b.segmented &&
-    a.running === b.running &&
-    a.positionMs === b.positionMs &&
-    a.anchorMs === b.anchorMs
-  )
-}
-
 /** One local renderer for an authoritative room timeline. */
 export class SyncPlayer {
   private readonly options: PlayerOptions
   private readonly output: AudioOutputAdapter
   private readonly unsubscribe: () => void
   private readonly cache: TrackCache
+  private readonly playlist = nativeEdition ? new PlaylistClock() : undefined
   private timeline?: AudioTimeline
   private next: AudioTrack | null = null
   private context?: AudioContext
   private gain?: GainNode
-  // 'voice' follows the host. 'queued' may already be playing when the next
+  private playback?: PlaybackOutput
+  // 'voice' follows the selected cue. 'queued' may already be playing when the next
   // snapshot arrives. A positive delay can also put a short track entirely
   // behind its host-side end. Keep at most two native slots, including tails.
   private voice?: ScheduledVoice
   private queued?: ScheduledVoice
+  private lastMeasurement?: { source: ScheduledVoice; driftMs: number; boundaryMs: number }
   private tails: ScheduledVoice[] = []
   private timer?: ReturnType<typeof setInterval>
+  private drainTimer?: ReturnType<typeof setTimeout>
   private retryTimer?: ReturnType<typeof setTimeout>
   private retryUsed = false
   private enabling?: Promise<void>
   private routing = false
   private active = false
+  private networkHold = false
   private finished = false
   private nextFinished = false
   private scheduleError?: string
@@ -115,7 +108,7 @@ export class SyncPlayer {
     this.cache = new TrackCache(options.load, () => this.render(), options.sourceURL)
     this.unsubscribe = options.clock.subscribe(() => {
       if (this.voice || this.queued) this.correct()
-      else if (this.timeline?.running) this.render()
+      else if (this.timeline?.running || this.playlist?.running) this.render()
     })
   }
 
@@ -138,11 +131,17 @@ export class SyncPlayer {
     let context = this.context
     try {
       if (!context) {
-        context = this.options.createContext?.() ?? new AudioContext({ latencyHint: 'interactive' })
+        context = this.options.createContext?.() ?? renderContext()
         this.context = context
         this.gain = context.createGain()
         this.gain.gain.value = this.volume
-        this.gain.connect(context.destination)
+        this.playback = new PlaybackOutput(
+          context,
+          () => this.wake(),
+          'playlist',
+          !!this.timeline?.running,
+        )
+        this.gain.connect(this.playback.destination)
         context.onstatechange = () => this.handleContextState()
       }
       if (context.state !== 'running') await context.resume()
@@ -162,12 +161,36 @@ export class SyncPlayer {
     this.render()
   }
 
+  wake() {
+    const context = this.context
+    if (!this.active || !context || context.state === 'closed' || playbackPaused()) return
+    this.playback?.updatePlayback()
+    if (context.state === 'running') {
+      if (this.interrupted) this.handleContextState()
+      else {
+        for (const source of [this.voice, this.queued, ...this.tails])
+          if (source instanceof StreamVoice) void source.resume()
+        this.correct()
+      }
+      return
+    }
+    void context
+      .resume()
+      .then(() => {
+        if (this.context === context && context.state === 'running' && this.interrupted)
+          this.handleContextState()
+      })
+      .catch(() => {})
+  }
+
   private handleContextState(): void {
     if (!this.active || !this.context) return
     if (this.context.state !== 'running') {
+      if (this.interrupted && this.context.state !== 'closed') return
       this.interrupted = true
       this.stopVoices()
-      this.report('error', null, '系统暂停了音频，请返回页面并重新启用同播')
+      this.report('error', null, '系统暂停了音频。若未自动恢复，请点「重新加入」。')
+      this.wake()
     } else if (this.interrupted) {
       this.interrupted = false
       this.render()
@@ -176,6 +199,7 @@ export class SyncPlayer {
 
   /** Keep the current snapshot for a subsequent user-initiated enable. */
   disable(): void {
+    this.networkHold = false
     this.active = false
     this.enabling = undefined
     this.interrupted = false
@@ -184,6 +208,8 @@ export class SyncPlayer {
     this.stopVoices()
     this.cache.clear()
     this.gain?.disconnect()
+    this.playback?.dispose()
+    this.playback = undefined
     this.gain = undefined
     const context = this.context
     this.context = undefined
@@ -196,17 +222,21 @@ export class SyncPlayer {
   }
 
   /** Network interruption only. Drop room data but keep the user's audio grant. */
-  suspend(): void {
+  suspend(temporary = true): void {
+    this.networkHold = temporary && this.active
+    this.playlist?.reset()
     this.timeline = undefined
     this.next = null
     this.retryUsed = false
     this.stopVoices()
     this.cache.clear()
     if (this.active && this.context?.state === 'running') this.report('idle')
+    else this.playback?.setPlaying(false, this.networkHold)
   }
 
   /** Start a new timeline epoch, for example after connecting to a new host. */
   reset(): void {
+    this.playlist?.reset()
     this.timeline = undefined
     this.next = null
     this.disable()
@@ -220,8 +250,33 @@ export class SyncPlayer {
   }
 
   sync(timeline: AudioTimeline): void {
+    if (this.disposed) return
+    if (this.playlist) {
+      if (!this.playlist.accept(timeline)) return
+    } else if (this.timeline && timeline.revision <= this.timeline.revision) return
+    this.networkHold = false
+    this.select(this.localCue() ?? timeline)
+    this.render()
+  }
+
+  private localCue(): AudioTimeline | undefined {
+    const { playlist, context } = this
+    if (!playlist || !this.active || !context || context.state !== 'running') return
+    // A wrong wall clock could otherwise evict both useful slots before
+    // the first measurement, including in adapters that load immediately.
+    if (!this.options.clock.stats().samples) return
+    return playlist.at(this.audibleTime(context))
+  }
+
+  private followCue(): boolean {
+    const cue = this.localCue()
+    if (!cue || (this.timeline && samePlayback(this.timeline, cue))) return false
+    this.select(cue)
+    return true
+  }
+
+  private select(timeline: AudioTimeline): void {
     const previous = this.timeline
-    if (this.disposed || (previous && timeline.revision <= previous.revision)) return
     const priorNext = this.next
     const next = getNextTrack(timeline)
     this.cancelRetry()
@@ -258,6 +313,7 @@ export class SyncPlayer {
       if (advance || naturalEnd) {
         // A repeated track has the same ID. The precise boundary, not a change
         // of ID, distinguishes a natural handoff from a seek or manual skip.
+        if (naturalEnd && timeline.anchorMs === trackEndAt(previous)) this.drainOutput()
         this.stopTimer()
         if (this.voice) this.tails.push(this.voice)
         while (this.tails[0] && this.context && this.tails[0].endTime <= this.context.currentTime) {
@@ -270,7 +326,7 @@ export class SyncPlayer {
         this.nextFinished = false
         this.scheduleError = this.preloadError = undefined
       } else {
-        this.stopVoices()
+        this.stopVoices(timeline.running && (!!previous?.running || this.drainTimer !== undefined))
         if (timeline.segmented && this.context)
           this.cache.retarget(positionAt(timeline, this.audibleTime(this.context)))
       }
@@ -286,7 +342,6 @@ export class SyncPlayer {
         }
       }
     }
-    this.render()
   }
 
   /** Retry only the upcoming file. A failed preload never stops the current one. */
@@ -353,10 +408,15 @@ export class SyncPlayer {
   /** Positive values make this device later, negative values make it earlier. */
   setDelay(ms: number): void {
     if (!Number.isFinite(ms)) return
-    const next = clamp(ms, -500, 500)
+    const next = clamp(ms, audioRange.min, audioRange.max)
     if (this.delayMs === next) return
     this.delayMs = next
-    if (this.timeline?.running && (!this.finished || this.queued)) this.reschedule()
+    if (
+      this.playlist
+        ? this.playlist.running || this.timeline?.running
+        : this.timeline?.running && (!this.finished || this.queued)
+    )
+      this.reschedule()
   }
 
   supportsOutputSelection(): boolean {
@@ -398,7 +458,7 @@ export class SyncPlayer {
   }
 
   private audibleTime(context: AudioContext): number {
-    return this.options.clock.now() + latencyMs(context) - this.delayMs
+    return this.options.clock.now() + outputLatencySeconds(context) * 1000 - this.delayMs
   }
 
   private reschedule(): void {
@@ -408,9 +468,19 @@ export class SyncPlayer {
 
   /** Reconcile asynchronously resolved slots against the latest room snapshot. */
   private render(): void {
+    this.followCue()
     const { context, timeline, gain } = this
     if (!this.active || !context || !gain || context.state !== 'running') return
     if (!timeline?.trackId) return this.report('idle')
+    if (timeline.running && !this.scheduleError) this.playback?.setPlaying(true)
+    // A phone may reconnect with an arbitrary wall clock. Wait for the first
+    // timestamp before requesting a distant PCM block or scheduling a start.
+    if (timeline.running && this.options.waitForClock && !this.options.clock.stats().samples)
+      return this.report('loading')
+    // Even a stalled source or an early ended callback must leave a way to
+    // reach the next local boundary while the server is on another track.
+    if (this.playlist && timeline.running && !this.timer)
+      this.timer = setInterval(() => this.correct(), TICK_MS)
     // A second promotion can arrive before the local end of the first file.
     // Keep both sources intact; resume loading once a slot is actually free.
     if (this.tails.length >= 2) return this.report(timeline.running ? 'loading' : 'playing')
@@ -430,7 +500,7 @@ export class SyncPlayer {
           current.media,
           timeline,
           this.audibleTime(context),
-          this.tails.at(-1),
+          this.tails[this.tails.length - 1],
         )
       } catch {
         this.scheduleError = '播放失败，请重新启用本机播放'
@@ -443,7 +513,7 @@ export class SyncPlayer {
     if ((this.voice || this.queued) && !this.timer)
       this.timer = setInterval(() => this.correct(), TICK_MS)
     if (current.phase === 'loading') return this.report('loading')
-    const source = this.voice ?? this.queued ?? this.tails.at(-1)
+    const source = this.voice ?? this.queued ?? this.tails[this.tails.length - 1]
     if (!source) return this.report('ready')
     if (source instanceof PcmVoice && source.buffering) return this.report('loading')
     this.report(context.currentTime < source.startTime ? 'scheduled' : 'playing')
@@ -524,6 +594,7 @@ export class SyncPlayer {
   }
 
   private readonly ended = (source: ScheduledVoice): void => {
+    if (this.lastMeasurement?.source === source) this.lastMeasurement = undefined
     if (source === this.voice) {
       this.cancelRetry()
       this.voice = undefined
@@ -535,12 +606,13 @@ export class SyncPlayer {
     } else return
     source.stop()
     if (!this.voice && !this.queued) this.stopTimer()
-    // Completion only retires a node. Never advance the authoritative timeline
-    // or recursively generate repeats for arbitrarily short clips.
+    // Completion only retires a node. The clock, never a callback count,
+    // determines whether a local promotion is due.
     this.render()
   }
 
   private correct(): void {
+    if (this.followCue()) return this.render()
     const { context, voice, queued, timeline, gain } = this
     if (!context || !timeline?.running || !gain || context.state !== 'running') return
     const time = context.currentTime
@@ -559,12 +631,28 @@ export class SyncPlayer {
       // Re-anchor only if the room clock itself moved, otherwise seek in place.
       if (Math.abs(source.expected(time) - desired) >= HARD_DRIFT_MS) return this.reschedule()
       if (!queued) this.planNext(context, gain, timeline)
-      if (source.buffering) return this.report('loading')
+      if (source.buffering) {
+        source.retryWhileLocked(time)
+        return this.report('loading')
+      }
       source.adjust(desired, driftMs, time)
       if (this.voice === source || this.queued === source) this.report('playing', Math.round(driftMs))
       return
     }
-    const tolerance = pending && !queued && !this.tails.length ? SOFT_DRIFT_MS : HARD_DRIFT_MS
+    // Output latency and currentTime can be updated on different render
+    // ticks. Confirm an intermediate jump before cutting off audible audio.
+    const previous = this.lastMeasurement?.source === source ? this.lastMeasurement : undefined
+    const boundaryMs =
+      queued && source === voice ? (queued.startTime - time) * 1000 + desired - timeline.durationMs : 0
+    this.lastMeasurement = { source, driftMs, boundaryMs }
+    const confirmed = previous && previous.driftMs * Math.sign(driftMs) >= HARD_DRIFT_MS
+    const tolerance = pending
+      ? !queued && !this.tails.length
+        ? SOFT_DRIFT_MS
+        : HARD_DRIFT_MS
+      : confirmed
+        ? HARD_DRIFT_MS
+        : 2 * HARD_DRIFT_MS
     if (Math.abs(driftMs) >= tolerance) {
       this.reschedule()
       return
@@ -574,11 +662,24 @@ export class SyncPlayer {
       if (this.status.phase === 'loading') this.report('scheduled')
       return
     }
-    // Once a successor has an exact context-time start, keep this rate fixed
-    // so the two native sources cannot drift apart. Large jumps replan both.
     if (!queued || source === queued) {
       source.setRate(Math.abs(driftMs) < SOFT_DRIFT_MS ? 1 : 1 - driftMs / 3000, time)
       if (!queued) this.planNext(context, gain, timeline)
+    } else if (
+      !(queued instanceof StreamVoice) &&
+      queued.startTime - time > 1 &&
+      previous &&
+      Math.abs(boundaryMs) >= 15 &&
+      previous.boundaryMs * Math.sign(boundaryMs) >= 15
+    ) {
+      // During a long preload the hardware clock can drift again. Trim the
+      // playing rate and move only the still-silent successor with its end.
+      const target = time + (timeline.durationMs - desired) / 1000
+      const boundary = source.joinAt(time, target)
+      if (Math.abs(boundary - queued.startTime) > 0.000001) {
+        this.stopQueued()
+        this.planNext(context, gain, timeline)
+      }
     }
     this.report('playing', Math.round(driftMs))
   }
@@ -586,6 +687,25 @@ export class SyncPlayer {
   private stopTimer(): void {
     clearInterval(this.timer)
     this.timer = undefined
+  }
+
+  /** Web Audio can finish before the last PCM packet reaches the speakers.
+   * Keep the native path alive just for its reported lead and route offsets,
+   * with a little room for the final packet and render quantum. */
+  private drainOutput(): void {
+    if (!this.playlist || !this.context || (!this.voice && !this.finished)) return
+    const lead = nativeLatency(this.context)
+    if (!lead) return
+    const info = nativeInfo()
+    const tail = info?.tailMs ?? (info?.outputs ? 5015 : 0)
+    clearTimeout(this.drainTimer)
+    this.drainTimer = setTimeout(
+      () => {
+        this.drainTimer = undefined
+        this.report(this.status.phase, this.status.driftMs, this.status.error)
+      },
+      Math.ceil(lead * 1000) + tail + 100,
+    )
   }
 
   private stopQueued(): void {
@@ -597,7 +717,19 @@ export class SyncPlayer {
     this.preloadError = undefined
   }
 
-  private stopVoices(): void {
+  private stopVoices(discontinuity = false): void {
+    const draining = this.drainTimer !== undefined
+    if (draining) {
+      clearTimeout(this.drainTimer)
+      this.drainTimer = undefined
+    }
+    if (discontinuity && this.playlist && this.context && nativeLatency(this.context)) {
+      // Stop packets already queued on a delayed device when seeking or
+      // jumping. Android keeps its foreground grant during this handoff.
+      this.playback?.setPlaying(false, true)
+      this.playback?.setPlaying(true)
+    } else if (draining) this.playback?.setPlaying(false)
+    this.lastMeasurement = undefined
     this.stopTimer()
     this.stopQueued()
     this.voice?.stop()
@@ -633,6 +765,17 @@ export class SyncPlayer {
   ): void {
     if (this.disposed) return
     const { status, outputLabel } = this
+    this.playback?.setPlaying(
+      (!!this.timeline?.running && (phase !== 'error' || this.interrupted)) ||
+        this.tails.length > 0 ||
+        this.drainTimer !== undefined,
+      this.networkHold ||
+        (this.active &&
+          !!this.timeline?.trackId &&
+          !this.timeline.running &&
+          this.timeline.positionMs < this.timeline.durationMs &&
+          phase !== 'error'),
+    )
     const preload = this.preloadStatus()
     const current = this.cache.get('current')
     const renderer =

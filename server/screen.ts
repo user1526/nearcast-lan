@@ -13,6 +13,7 @@ interface Relay {
 
 /** Room-scoped screen ownership, independent of the transport and socket lifetime. */
 export class ScreenRoom {
+  center?: 1000 | 3000 | 5000
   private publisher: string | null = null
   private relay: Relay | null = null
   private readonly views = new Map<string, string>()
@@ -41,6 +42,7 @@ export class ScreenRoom {
     if (this.publisher === id) this.clear()
   }
   clear() {
+    this.center = undefined
     this.publisher = null
     this.views.clear()
     this.relay = null

@@ -512,7 +512,32 @@ test('中转帧需要在线授权，非分享者不可写入，错误格式和�
   assert.equal((await post(jpeg(1))).status, 204)
   assert.equal((await post(jpeg(), owner.token, 'image/png')).status, 415)
   assert.equal((await post(jpeg().subarray(0, -2))).status, 415)
-  assert.equal((await post(new Uint8Array(MAX_FRAME_BYTES + 1))).status, 413)
+  // A declared oversize is rejected before the body. With fetch on Windows,
+  // racing that response by writing 512 KiB can turn a valid 413 into ECONNRESET.
+  // Check the early response and the independent, streaming size limit.
+  const headers = room.auth(owner.token)
+  for (const declared of [true, false]) {
+    const req = httpRequest(headers.Origin + path, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        ...headers,
+        'Content-Type': 'image/jpeg',
+        ...(declared
+          ? { 'Content-Length': String(MAX_FRAME_BYTES + 1) }
+          : { 'Transfer-Encoding': 'chunked' }),
+      },
+    })
+    const pending = once(req, 'response')
+    if (declared) req.flushHeaders()
+    else req.end(new Uint8Array(MAX_FRAME_BYTES + 1))
+    const [response] = (await pending) as [IncomingMessage]
+    const chunks: Buffer[] = []
+    for await (const chunk of response) chunks.push(chunk)
+    assert.equal(response.statusCode, 413)
+    assert.equal(JSON.parse(Buffer.concat(chunks).toString()).code, 'too_large')
+    req.destroy()
+  }
   await expectJpeg(await get(0), 1, jpeg(1))
   const kicked = closeCode(viewer.ws)
   host.send({ type: 'room.kick', id: viewer.id })

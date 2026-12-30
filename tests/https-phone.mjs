@@ -1,5 +1,5 @@
 // Optional system test used by package.mjs. The packaged process owns both
-// listeners. Use a private WebKit context, never alter the system trust store.
+// listeners. Use isolated browser profiles, never alter the system trust store.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { X509Certificate } from 'node:crypto'
@@ -45,7 +45,91 @@ async function verifyServer(url, root) {
     ).once('error', reject)
   })
 }
-async function encryptedUpload(host, phone) {
+// Verify the actual packaged host, cookie persistence across browser processes,
+// and a fresh HTTPS login without silently reusing a tab's sessionStorage.
+export async function androidRemember(control, info, profile, restart) {
+  const [address] = info.addresses
+  assert.ok(address && info.deviceMemory === 'month')
+  const root = new X509Certificate(
+    Buffer.from(await (await fetch(control + info.certificate.path)).arrayBuffer()),
+  )
+  assert.equal(root.fingerprint256, info.certificate.fingerprint)
+  const attempts = []
+  for (const step of ['pair', 'restore', 'forgot']) {
+    // Validate the private CA and LAN hostname separately on each run.
+    await verifyServer(address, root)
+    const browser = await chromium.launchPersistentContext(profile, {
+      ...(process.env.NEARCAST_CHROME
+        ? { executablePath: process.env.NEARCAST_CHROME }
+        : { channel: 'chrome' }),
+      chromiumSandbox: true,
+      headless: true,
+      args: ['--mute-audio', '--disable-background-networking'],
+      ignoreHTTPSErrors: true,
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36',
+      viewport: { width: 360, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+    })
+    try {
+      const page = await browser.newPage()
+      page.setDefaultTimeout(9000)
+      page.on('request', (req) => {
+        const path = new URL(req.url()).pathname
+        if (req.method() === 'POST' && ['/api/join', '/api/device'].includes(path)) attempts.push(path)
+      })
+      await page.goto(address + '/#settings')
+      if (step === 'pair') {
+        assert.equal(await page.getByLabel('记住此设备').isChecked(), false)
+        await page.getByLabel('记住此设备').check()
+        await page.getByLabel('设备名称').fill('安卓记忆验收')
+        await page.getByLabel('配对码', { exact: true }).fill(info.code)
+        await button(page, '加入空间').tap()
+      }
+      if (step === 'forgot') {
+        await page.getByLabel('配对码', { exact: true }).waitFor()
+      } else {
+        await button(page, '取消记住').waitFor()
+        const cookies = await browser.cookies(address + '/api/info')
+        assert.equal(
+          cookies.filter(
+            (c) =>
+              c.name.startsWith('__Secure-nearcast-device-') &&
+              c.httpOnly &&
+              c.secure &&
+              c.sameSite === 'Strict' &&
+              c.expires > Date.now() / 1000,
+          ).length,
+          1,
+        )
+        if (step === 'pair') {
+          const host = await browser.newPage()
+          host.setDefaultTimeout(10000)
+          await host.setViewportSize({ width: 1280, height: 840 })
+          await host.goto(control)
+          await encryptedUpload(host, page, 'Chromium')
+          await host.close()
+        } else if (step === 'restore') {
+          await button(page, '取消记住').tap()
+          await button(page, '记住此设备').waitFor()
+        }
+      }
+      await page.close()
+    } finally {
+      await browser.close()
+    }
+    if (step === 'pair') await restart()
+  }
+  assert.deepEqual(attempts, ['/api/join', '/api/device'])
+  console.log(
+    'PASS · HTTPS 运行包与模拟 Android 的 Chrome 进程重启后免配对，取消记住后再次打开需重新输入配对码',
+  )
+}
+
+async function encryptedUpload(host, phone, engine = 'WebKit') {
   // The package smoke test leaves two ordinary short files in the room.
   // Replace only its queue so that the invitation and session are unchanged.
   for (const page of [host, phone]) {
@@ -105,7 +189,9 @@ async function encryptedUpload(host, phone) {
   await click(host, '暂停同播')
   await button(phone, '同步播放').waitFor()
   console.log(
-    'PASS · HTTPS WebKit 上传 17 段，手机和回环控制台独立 Range 读取、分段预解码、同步播放与暂停',
+    'PASS · HTTPS ' +
+      engine +
+      ' 上传 17 段，手机和回环控制台独立 Range 读取、分段预解码、同步播放与暂停',
   )
 }
 export async function phoneHTTPS(control, info) {
@@ -123,6 +209,9 @@ export async function phoneHTTPS(control, info) {
     host.setDefaultTimeout(9000)
     await host.goto(control)
     await click(host, '邀请设备')
+    assert.equal(await host.locator('.app-identity code').textContent(), info.leafFingerprint)
+    assert.notEqual(info.leafFingerprint, info.certificate.fingerprint)
+    await host.getByText('用浏览器加入', { exact: true }).click()
     const address = await qr(host, '访问地址二维码')
     assert.equal(address, info.addresses[0])
     assert.equal(new URL(address).protocol, 'https:')
@@ -133,7 +222,7 @@ export async function phoneHTTPS(control, info) {
         .getAttribute('href'),
       address,
     )
-    await host.locator('summary').filter({ hasText: '首次配置 HTTPS' }).click()
+    await host.getByText('仅浏览器需要的证书安装步骤', { exact: true }).click()
     const help = host.locator('.certificate-help')
     assert.ok(!(await host.getByAltText('访问地址二维码').isVisible()))
     assert.ok(
@@ -212,6 +301,7 @@ export async function phoneHTTPS(control, info) {
     assert.ok(!(await invite.innerText()).includes('127.0.0.1'))
     await host.unroute(infoPath)
     await click(host, '刷新地址')
+    await host.getByText('用浏览器加入', { exact: true }).click()
     assert.equal(await qr(host, '访问地址二维码'), address)
     await host.keyboard.press('Escape')
     // The ephemeral test CA is trusted only by verifyServer. Playwright WebKit
@@ -262,7 +352,13 @@ export async function phoneHTTPS(control, info) {
     await click(host, '解锁房间')
     await phone.getByRole('link', { name: '打开 iOS 发送端', exact: true }).waitFor()
     await host.keyboard.press('Escape')
-    await encryptedUpload(host, phone)
+    const webAudio = await phone.evaluate(() => typeof AudioContext === 'function')
+    if (!webAudio && process.argv.includes('--ui-only')) {
+      console.log('SKIP · 本机 WebKit 未提供 Web Audio，未测试 WebKit 双端音频')
+    } else {
+      assert.ok(webAudio, '此 WebKit 未提供 Web Audio。仅验证非音频功能时可显式传入 --ui-only')
+      await encryptedUpload(host, phone)
+    }
     assert.ok(requests.length >= 3 && requests.every(Boolean), '手机请求了非房间地址')
     assert.deepEqual(sockets, [address.replace('https:', 'wss:') + '/ws'])
     assert.deepEqual(errors, [])

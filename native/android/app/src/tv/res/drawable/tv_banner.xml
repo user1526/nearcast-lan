@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320 × 180 physical pixels at xhdpi. All lettering is vector artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="160dp" android:height="90dp"
+        android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#0B2D26" android:pathData="M0,0H320V180H0Z"/>
+    <path android:fillColor="#103A30" android:pathData="M80,180Q218,130 246,0H320V180Z"/>
+    <path android:fillColor="#164A3C" android:pathData="M165,180Q279,117 293,0H320V180Z"/>
+    <path android:fillColor="#1B5948" android:pathData="M243,180Q286,147 320,87V180Z"/>
+    <path android:fillColor="#93EAC6" android:pathData="M66,46H104Q129,46 129,71V109Q129,134 104,134H66Q41,134 41,109V71Q41,46 66,46Z"/>
+    <path android:strokeColor="#0B473A" android:strokeLineCap="round" android:strokeWidth="6.6"
+          android:pathData="M61,84Q85,60 109,84M70,94Q85,79 100,94M79,104Q85,98 91,104M85,114L85,114.1"/>
+    <!-- 邻享 -->
+    <path android:strokeColor="#FAFFFC" android:strokeLineJoin="round" android:strokeLineCap="round"
+          android:strokeWidth="4.2"
+          android:pathData="M151,75Q160,68 165,55Q171,63 178,69M163,71L167,76M153,83H176L164,97M157,91L171,105M183,106V59H199L192,75Q210,97 190,94M231,55L235,60M212,63H257M219,70H250V79H219ZM216,85H250L235,94V103Q235,108 226,105M211,95H258"/>
+    <!-- NEARCAST -->
+    <path android:strokeColor="#A6ECD0" android:strokeLineJoin="round" android:strokeLineCap="round"
+          android:strokeWidth="1.8"
+          android:pathData="M153,128V118L160,128V118M174,118H167V128H174M167,123H173M180,128L184,118L188,128M182,124H186M195,128V118H199Q205,121 199,123H195M198,123L203,128M217,119Q208,115 209,124Q209,130 217,127M223,128L227,118L231,128M225,124H229M245,119Q238,116 238,121Q238,123 242,123Q247,123 245,127Q243,129 238,127M251,118H259M255,118V128"/>
+</vector>

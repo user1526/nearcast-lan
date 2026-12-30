@@ -15,6 +15,12 @@ import {
   type ServerEvent,
 } from '../shared/protocol.ts'
 import { LiveRoom } from './live.ts'
+import { CinemaRoom, isCinemaCommand } from './cinema.ts'
+import { adjustVolume, isVolumeCommand } from './room-volume.ts'
+import { isMoviePacket } from '../shared/cinema.ts'
+import { LiveBackfill } from './live-backfill.ts'
+import { nativeEdition } from '../shared/edition.ts'
+import { RememberedDevices } from './devices.ts'
 import { SegmentedAudioStore } from './segmented.ts'
 import { ScreenRoom } from './screen.ts'
 import { MemoryFileStore, ensureSpace, type FileStore } from './files.ts'
@@ -23,12 +29,20 @@ import { advanceAudio, applyAudio, stopped, unlistTrack } from './timeline.ts'
 
 interface Session {
   member: Member
+  sender?: boolean
+  startLeadMs?: number
+  history?: LiveBackfill
+  device?: string
+  needsPairing?: boolean
   token: string
   socket?: WebSocket
   expires: number
   changes: RateLimit
   transfers: RateLimit
   playbackReports: RateLimit
+  liveReports: RateLimit
+  mix: RateLimit
+  backfills: RateLimit
 }
 
 function newCode(): string {
@@ -61,6 +75,7 @@ export class Room {
   code = newCode()
   locked = false
   private sessions = new Map<string, Session>()
+  private resumeChecks = new WeakMap<WebSocket, Promise<void>>()
   private members = new Map<string, Session>()
   private board: BoardItem[] = []
   private readonly files: FileStore
@@ -69,13 +84,16 @@ export class Room {
   readonly screen = new ScreenRoom()
   readonly segmented = new SegmentedAudioStore()
   private readonly live = new LiveRoom()
+  private readonly cinema = new CinemaRoom()
+  readonly devices: RememberedDevices
   private joining = new Map<string, { limit: RateLimit; last: number }>()
 
-  constructor(files: FileStore = new MemoryFileStore()) {
+  constructor(files: FileStore = new MemoryFileStore(), devices = new RememberedDevices()) {
     this.files = files
+    this.devices = devices
   }
 
-  join(input: JoinRequest, ip: string, local: boolean): Credentials {
+  join(input: JoinRequest, ip: string, local: boolean, sender = false): Credentials {
     this.sweep()
     const host = Boolean(input.host && local)
     if (input.host && !local) throw new RoomError('role', '只能在主机回环地址管理房间', 403)
@@ -89,6 +107,100 @@ export class Room {
       throw new RoomError('code', '配对码不正确或已更换', 403)
     }
     this.joining.delete(ip)
+    return this.admit(input, host, now, undefined, !host && sender)
+  }
+
+  rememberDevice(token: string, previous?: string, permanent = false) {
+    const session = this.sessions.get(token)
+    if (!session || session.member.host) throw new RoomError('role', '仅普通设备可以记住配对', 403)
+    if (session.needsPairing)
+      throw new RoomError('device', '配对码已更换，请用新码配对后再记住设备', 403)
+    if (this.locked) throw new RoomError('locked', '房间已锁定，请联系主机解锁', 403)
+    if (session.socket && !session.changes.take())
+      throw new RoomError('rate', '操作过于频繁，请稍后再试', 429)
+    try {
+      const { digest, secret } = this.devices.issue(previous, permanent, session.device)
+      session.device = digest
+      return secret
+    } catch {
+      // A failed opt-in during join must not leave an unreachable seat behind.
+      if (!session.socket) this.drop(session, 4001)
+      throw new RoomError('device', '主机无法保存授权，请检查主机存储或仅本次加入', 503)
+    }
+  }
+
+  // A force-stopped phone can leave a half-open TLS socket behind for two
+  // heartbeat cycles. Probe that specific connection before offering a new
+  // ticket. Active pages respond automatically and still get duplicate protection.
+  async checkPreviousDevice(secret: string | undefined, sender = false) {
+    const device = this.devices.lookup(secret)
+    if (!device || this.locked) return
+    for (const session of this.sessions.values()) {
+      const socket = session.socket
+      if (!socket || session.device !== device || !!session.sender !== sender) continue
+      const pending = this.resumeChecks.get(socket)
+      if (pending) return pending
+      const check = new Promise<void>((resolve) => {
+        const alive = () => finish(false)
+        const closed = () => finish(true)
+        const timer = setTimeout(closed, 3500)
+        const finish = (stale: boolean) => {
+          clearTimeout(timer)
+          socket.off('close', closed)
+          socket.off('pong', alive)
+          socket.off('message', alive)
+          if (stale && session.socket === socket) {
+            this.drop(session)
+            socket.terminate()
+          }
+          resolve()
+        }
+        socket.once('close', closed)
+        socket.once('pong', alive)
+        socket.once('message', alive)
+        try {
+          socket.ping()
+        } catch {
+          closed()
+        }
+      })
+      this.resumeChecks.set(socket, check)
+      try {
+        await check
+      } finally {
+        this.resumeChecks.delete(socket)
+      }
+      return
+    }
+  }
+
+  restoreDevice(
+    identity: Pick<JoinRequest, 'name' | 'kind'>,
+    secret: string | undefined,
+    sender = false,
+  ) {
+    this.sweep()
+    const device = this.devices.lookup(secret)
+    if (!device) throw new RoomError('device', '设备授权已失效，请重新配对', 401)
+    if (this.locked) throw new RoomError('locked', '房间已锁定，请联系主机解锁', 403)
+    for (const existing of this.sessions.values()) {
+      // The projection foreground service is a separate connection. Allow
+      // one concurrent sender and one receiver, never a second of either.
+      if (existing.device !== device || !!existing.sender !== sender) continue
+      if (existing.socket) throw new RoomError('connected', '该设备已在其他页面连接', 409)
+      // Replace the old short-lived socket ticket without reserving two seats.
+      this.drop(existing, 4001)
+    }
+    return this.admit(identity, false, Date.now(), device, sender)
+  }
+
+  private admit(
+    input: Pick<JoinRequest, 'name' | 'kind'>,
+    host: boolean,
+    now: number,
+    device?: string,
+    sender = false,
+  ): Credentials {
     const current = [...this.sessions.values()]
     if (
       current.length >= LIMITS.members ||
@@ -109,11 +221,16 @@ export class Room {
     }
     const session: Session = {
       member,
+      sender,
+      device,
       token,
       expires: now + LIMITS.resumeMs,
       changes: new RateLimit(18, 4),
       transfers: new RateLimit(LIMITS.files, 2),
       playbackReports: new RateLimit(12, 5),
+      liveReports: new RateLimit(12, 5),
+      mix: new RateLimit(22, 10),
+      backfills: new RateLimit(8, 1),
     }
     this.sessions.set(token, session)
     this.members.set(id, session)
@@ -137,8 +254,10 @@ export class Room {
       members: [...this.members.values()].filter((s) => s.socket).map((s) => s.member),
       items: this.board,
       live: this.live.snapshot(),
+      ...(nativeEdition && this.cinema.state && { cinema: this.cinema.state }),
       audio: this.audio,
       screenOwnerId: this.screen.owner,
+      ...(this.screen.center && { screenCenter: this.screen.center }),
       relayId: this.screen.relayId,
       locked: this.locked,
     }
@@ -149,22 +268,38 @@ export class Room {
     this.updatePlayback(Date.now())
     const event: ServerEvent = { type: 'room.state', room: this.snapshot() }
     const payload = JSON.stringify(event)
-    for (const { socket } of this.sessions.values()) {
+    for (const { socket, history, member } of this.sessions.values()) {
+      history?.prune(event.room.live ?? [], member.id)
       if (socket) sendPayload(socket, payload)
     }
   }
 
   private drop(session: Session, code?: number): void {
+    session.history?.close()
+    session.history = undefined
     const { socket, member } = session
     session.socket = undefined
     session.expires = Date.now() + LIMITS.resumeMs
     member.listening = false
+    delete member.speaker
+    delete member.volume
+    // Remote access belongs to this pair of live connections only.
+    if (member.host && socket) {
+      for (const { member: listener } of this.members.values()) {
+        if (listener.volume?.hostId === member.id) delete listener.volume
+        if (!listener.speaker) continue
+        listener.speaker.allowHost = false
+        delete listener.speaker.assigned
+      }
+    }
     member.readyFor = null
     member.nextReadyFor = null
     this.screen.remove(member.id)
     this.live.drop(member.id)
+    this.cinema.drop(member.id)
     this.segmented.drop(member.id)
     if (code !== undefined) {
+      if (code === 1000 || code === 4003) this.devices.revoke(session.device)
       this.sessions.delete(session.token)
       this.members.delete(member.id)
       socket?.close(code, code === 4003 ? 'Removed' : 'Left')
@@ -177,22 +312,39 @@ export class Room {
     const timeout = setTimeout(() => socket.close(4001, 'Authentication timeout'), 5000)
     const rate = new RateLimit(160, 60)
     const binaryRate = new RateLimit(100, 90)
+    const cinemaRate = new RateLimit(260, 46)
     socket.on('error', () => socket.terminate())
     socket.on('close', () => {
       clearTimeout(timeout)
-      if (session?.socket === socket) this.drop(session)
+      // A projection ends on disconnection and requires a new system grant.
+      // Do not reserve its seat for socket resumption or revoke its device.
+      if (session?.socket === socket) this.drop(session, session.sender ? 4001 : undefined)
     })
     socket.on('message', (raw, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return
       if (session && binary) {
         if (session.socket !== socket) return
+        if (nativeEdition && Buffer.isBuffer(raw) && isMoviePacket(raw)) {
+          if (!cinemaRate.take()) {
+            socket.close(4008, 'Movie rate limit')
+            return
+          }
+          this.cinema.forward(session.member.id, raw, Date.now(), (id, packet) => {
+            const peer = this.members.get(id)?.socket
+            if (peer?.readyState === WebSocket.OPEN && peer.bufferedAmount < 768 * 1024)
+              peer.send(packet, { binary: true })
+          })
+          return
+        }
         if (!binaryRate.take()) {
           socket.close(4008, 'Audio rate limit')
           return
         }
         if (Buffer.isBuffer(raw))
-          this.live.forward(session.member.id, raw, Date.now(), (id, packet) => {
-            const listener = this.members.get(id)?.socket
+          this.live.forward(session.member.id, raw, Date.now(), (id, packet, sourceId, at) => {
+            const receiving = this.members.get(id)
+            if (receiving?.history?.append(sourceId, packet, at)) return
+            const listener = receiving?.socket
             if (listener?.readyState === WebSocket.OPEN && listener.bufferedAmount < 192 * 1024)
               listener.send(packet, { binary: true })
           })
@@ -253,6 +405,14 @@ export class Room {
     })
   }
 
+  private playlistLead() {
+    let lead = 400
+    if (nativeEdition)
+      for (const session of this.sessions.values())
+        if (session.socket && session.member.listening) lead = Math.max(lead, session.startLeadMs ?? 0)
+    return lead
+  }
+
   private handle(session: Session, request: Command, now: number): void {
     const member = session.member
     if (request.type === 'clock.ping') {
@@ -272,10 +432,56 @@ export class Room {
       return
     }
     if (request.type === 'session.leave') {
-      this.drop(session, 1000)
+      // Stopping an Android projection is not an explicit sign-out of the
+      // authenticated app. The device's forget button and host kicks revoke.
+      this.drop(session, session.sender ? 4001 : 1000)
       return
     }
     // Releasing a capture must work even when the member has exhausted the edit budget.
+    if (isCinemaCommand(request) || isVolumeCommand(request)) {
+      if (!nativeEdition || session.sender) throw new RoomError('mode', '请使用新版原生房间', 403)
+      const releasing =
+        request.type === 'cinema.close' ||
+        request.type === 'cinema.pause' ||
+        (request.type === 'cinema.listen' && request.role === null) ||
+        request.type === 'volume.revoke'
+      if (!releasing && !session.mix.take()) throw new RoomError('rate', '操作过于频繁，请稍后再试', 429)
+      const preload =
+        request.type === 'cinema.listen' &&
+        request.role &&
+        request.preload &&
+        !this.cinema.state?.listeners.some((listener) => listener.id === member.id)
+      const changed = isCinemaCommand(request)
+        ? this.cinema.change(member, request, now)
+        : adjustVolume(
+            member,
+            request,
+            [...this.members.values()].filter((s) => s.socket).map((s) => s.member),
+          )
+      if (changed) {
+        this.broadcast()
+        if (preload)
+          this.cinema.preload(member.id, now, (packet) => {
+            const peer = session.socket
+            if (peer?.readyState !== WebSocket.OPEN || peer.bufferedAmount >= 768 * 1024) return false
+            peer.send(packet, { binary: true })
+            return true
+          })
+      }
+      return
+    }
+    if (request.type === 'speaker.configure' && !request.allowHost && member.speaker?.allowHost) {
+      member.speaker = { role: request.role, allowHost: false }
+      this.broadcast()
+      return
+    }
+    if (request.type === 'live.follow') {
+      if (!nativeEdition || session.sender) return
+      if (request.ids.length && !session.liveReports.take())
+        throw new RoomError('rate', '请稍后更新跟随状态', 429)
+      if (this.live.change(member, request, now)) this.broadcast()
+      return
+    }
     if (request.type === 'live.stop' || (request.type === 'live.listen' && !request.enabled)) {
       if (this.live.change(member, request, now)) this.broadcast()
       return
@@ -295,10 +501,62 @@ export class Room {
       throw new RoomError('role', '仅主机能执行此操作', 403)
     }
     switch (request.type) {
+      case 'speaker.configure': {
+        const allowHost = request.allowHost && !member.host
+        if (allowHost && ![...this.members.values()].some((s) => s.socket && s.member.host))
+          throw new RoomError('speaker_host', '请等待主机上线')
+        if (
+          !member.speaker?.assigned &&
+          member.speaker?.role === request.role &&
+          member.speaker.allowHost === allowHost
+        )
+          return
+        member.speaker = { role: request.role, allowHost }
+        break
+      }
+      case 'speaker.assign': {
+        if (!member.host) throw new RoomError('role', '仅主机能分配声道', 403)
+        const target = this.members.get(request.id)
+        if (!target?.socket || !target.member.speaker?.allowHost || target.member.host)
+          throw new RoomError('speaker_access', '该设备未授权主机分配声道', 403)
+        const speaker = target.member.speaker
+        if ((speaker.assigned ?? null) === request.role) return
+        if (request.role === null) delete speaker.assigned
+        else speaker.assigned = request.role
+        break
+      }
       case 'live.publish':
-      case 'live.listen':
         if (!this.live.change(member, request, now)) return
         break
+      case 'live.listen': {
+        if (this.live.change(member, request, now)) this.broadcast()
+        const socket = session.socket
+        if (socket && request.enabled && request.bufferMs && session.backfills.take()) {
+          if (nativeEdition) {
+            const history = (session.history ??= new LiveBackfill(
+              () => socket.bufferedAmount,
+              (packet) => {
+                if (socket.readyState === WebSocket.OPEN) socket.send(packet, { binary: true })
+              },
+            ))
+            history.request(request.id, request.bufferMs)
+            this.live.backfill(request.id, member.id, now, request.bufferMs, (packet, at) =>
+              history.append(request.id, packet, at),
+            )
+            return
+          }
+          this.live.backfill(request.id, member.id, now, request.bufferMs, (packet) => {
+            if (
+              socket.readyState !== WebSocket.OPEN ||
+              socket.bufferedAmount + packet.length > 1024 * 1024
+            )
+              return false
+            socket.send(packet, { binary: true })
+            return true
+          })
+        }
+        return
+      }
       case 'member.rename':
         member.name = request.name
         break
@@ -324,12 +582,15 @@ export class Room {
         this.setAudio(stopped(this.audio.revision + 1))
         break
       case 'room.rotate': {
+        this.devices.clear()
         let next = newCode()
         while (next === this.code) next = newCode()
         this.code = next
         for (const s of this.members.values()) {
+          s.needsPairing = true
           if (s.member.host) deliver(s, { type: 'room.code', code: this.code })
         }
+        this.devices.confirmRevocation()
         return
       }
       case 'room.lock':
@@ -339,12 +600,29 @@ export class Room {
         const target = this.members.get(request.id)
         if (!target || target.member.host) throw new RoomError('role', '不能移除该设备', 403)
         this.drop(target, 4003)
+        this.devices.confirmRevocation()
         return
       }
       case 'screen.start':
         this.screen.begin(member.id, request.mode)
+        if (nativeEdition) this.screen.center = request.centerMs
         break
+      case 'sync.window': {
+        if (!nativeEdition) return
+        let changed = request.scope !== 'screen' && this.live.setCenter(member.id, request.centerMs)
+        if (
+          request.scope !== 'live' &&
+          this.screen.owner === member.id &&
+          this.screen.center !== request.centerMs
+        ) {
+          this.screen.center = request.centerMs
+          changed = true
+        }
+        if (!changed) return
+        break
+      }
       case 'audio.status': {
+        if (nativeEdition) session.startLeadMs = request.listening ? request.startLeadMs : undefined
         // A packet reporting A + preloaded B can cross the boundary into B.
         // Do not demote a listener we have already promoted for this track.
         if (
@@ -387,6 +665,7 @@ export class Room {
             request,
             now,
             (id) => this.files.get(id)?.meta ?? this.segmented.get(id),
+            this.playlistLead(),
           ),
         )
         break
@@ -437,7 +716,7 @@ export class Room {
     this.board = this.board.filter((item) => item.id !== id)
     this.files.remove(id)
     this.segmented.remove(id)
-    this.setAudio(unlistTrack(this.audio, id, now))
+    this.setAudio(unlistTrack(this.audio, id, now, this.playlistLead()))
   }
 
   private checkStorage(session: Session) {
@@ -498,6 +777,7 @@ export class Room {
   dispose(): void {
     clearTimeout(this.audioTimer)
     for (const session of this.sessions.values()) {
+      session.history?.close()
       const { socket } = session
       session.socket = undefined
       socket?.terminate()
@@ -509,6 +789,7 @@ export class Room {
     this.board = []
     this.screen.clear()
     this.live.clear()
+    this.cinema.clear()
     this.segmented.dispose()
     this.audio = stopped()
   }

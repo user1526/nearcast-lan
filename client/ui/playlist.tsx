@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { nativeInfo, observeNative, postNative } from '../native.ts'
+import { observeSink, playlistStatus } from '../audio/native-sink.ts'
+import { visibleInterval } from '../visibility.ts'
 import {
   ArrowDown,
   ArrowUp,
   AudioLines,
   CheckCheck,
-  Clock3,
   ListMusic,
   ListPlus,
   Music2,
@@ -33,6 +35,10 @@ import { mediaTime, sizeText } from '../helpers.ts'
 import { useRoom } from './context.ts'
 import { Hint, LiveDot, Tool } from './parts.tsx'
 import { Members, TransferProgress } from './sharing.tsx'
+import { DelayControl, WindowChoice } from './delay-control.tsx'
+import { nativeEdition } from '../../shared/edition.ts'
+import { monitorRange } from '../../shared/monitor.ts'
+import { audioRange } from '../../shared/timing.ts'
 import { FeatureArt } from './illustrations.tsx'
 
 function AudioTimelineBar() {
@@ -41,7 +47,7 @@ function AudioTimelineBar() {
   const list = audio.playlist ?? []
   const index = list.findIndex((track) => track.trackId === audio.trackId)
   const cycle = audio.loop === 'all' && list.length > 1
-  const prev = list[index - 1] ?? (cycle ? list.at(-1) : undefined)
+  const prev = list[index - 1] ?? (cycle ? list[list.length - 1] : undefined)
   const next = list[index + 1] ?? (cycle ? list[0] : undefined)
   function jump(track?: AudioTrack) {
     if (track) client.send({ type: 'audio.jump', revision: audio.revision, trackId: track.trackId })
@@ -53,8 +59,7 @@ function AudioTimelineBar() {
     setTime(client.clock.now())
     seek(null)
     if (!audio.running) return
-    const tick = setInterval(() => setTime(client.clock.now()), 125)
-    return () => clearInterval(tick)
+    return visibleInterval(() => setTime(client.clock.now()), 125)
   }, [audio.trackId, audio.running, audio.anchorMs, audio.positionMs, client])
   const position = seeking ?? positionAt(audio, time)
   const until = audio.anchorMs - time
@@ -146,7 +151,9 @@ function LocalAudio() {
     playing: '播放中',
     error: '需要重试',
   }
-  const choose = client.player.supportsOutputSelection()
+  const native = useSyncExternalStore(observeNative, nativeInfo)
+  const route = useSyncExternalStore(observeSink, playlistStatus)
+  const choose = !native?.enabled && client.player.supportsOutputSelection()
   return (
     <section className="card local-audio">
       <div className="section-head">
@@ -166,7 +173,25 @@ function LocalAudio() {
       <div className="audio-status row">
         <LiveDot active={listening} />
         <span>{phaseLabels[sound.phase]}</span>
-        <span>{sound.outputLabel}</span>
+        <span>
+          {native?.enabled
+            ? route === 'blocked'
+              ? '已静音'
+              : route === 'opening'
+                ? '连接音箱中'
+                : '原生输出'
+            : sound.outputLabel}
+        </span>
+        {native?.enabled && (
+          <button
+            className="text-button"
+            onClick={() => {
+              if (!postNative({ type: 'settings' })) client.notify('请从应用菜单检查音箱', true)
+            }}
+          >
+            输出设置
+          </button>
+        )}
         {listening && choose && (
           <button
             className="text-button"
@@ -200,32 +225,27 @@ function LocalAudio() {
         />
         <output>{Math.round(view.volume * 100)}%</output>
       </label>
-      <label className="slider-line">
-        <span>
-          <Clock3 size={16} />
-          延迟微调
-        </span>
-        <input
-          type="range"
-          aria-label="延迟微调"
-          min="-500"
-          max="500"
-          step="5"
-          value={view.delay}
-          onChange={(e) => client.setDelay(+e.target.value)}
+      {nativeEdition && (
+        <WindowChoice
+          label="微调范围"
+          center={view.playlistCenter}
+          onChange={client.setPlaylistCenter}
         />
-        <output>
-          {view.delay > 0 ? '+' : ''}
-          {view.delay} ms
-        </output>
-      </label>
-      <div className="row split adjust-note">
-        <small>本机声音偏晚时调低，偏早时调高。</small>
-        <button className="text-button" onClick={() => client.setDelay(0)}>
-          归零
-        </button>
-      </div>
-      {!choose && <p className="panel-note">使用蓝牙音箱时，请先在系统声音设置中将它选为输出设备。</p>}
+      )}
+      <DelayControl
+        label="延迟微调"
+        {...(nativeEdition ? monitorRange(view.playlistCenter) : audioRange)}
+        value={view.playlistDelay}
+        onChange={client.setPlaylistDelay}
+      />
+      <p className="panel-note">仅调整本机播放列表。声音偏晚时调低，偏早时调高。</p>
+      {!choose && (
+        <p className="panel-note">
+          {native?.enabled
+            ? '可在「音箱组」试音和分配声道。在「输出设置」选择本机音箱。'
+            : '使用蓝牙音箱时，请先在系统声音设置中将它选为输出设备。'}
+        </p>
+      )}
     </section>
   )
 }
@@ -536,8 +556,10 @@ export function AudioPage() {
             <p>浏览器负责分段解码。跳转后可能需要短暂缓冲，切歌时可能有间隙。</p>
           )}
           <p>
-            设备就绪后点击播放，约 1.5 秒后统一起播。曲末前 {PRELOAD_MS / 1000}{' '}
-            秒预载下一首。网络较慢的设备会在解码完成后跟上进度。
+            {nativeEdition
+              ? '设备就绪后点击播放，主机会按音箱提前量和本机补偿安排起播。'
+              : '设备就绪后点击播放，约 1.5 秒后统一起播。'}
+            曲末前 {PRELOAD_MS / 1000} 秒预载下一首。网络较慢的设备会在解码完成后跟上进度。
           </p>
           <p>估算偏差反映软件播放进度，扬声器和蓝牙的出声延迟可在本机微调。</p>
         </section>

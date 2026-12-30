@@ -1,0 +1,109 @@
+.room-mix {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.room-mix h2,
+.mix-caption,
+.mix-slider,
+.mix-retained,
+.mix-granted,
+.mix-granted span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mix-caption,
+.mix-retained,
+.mix-granted {
+  justify-content: space-between;
+}
+.mix-retained,
+.mix-granted {
+  background: var(--mint);
+  border-radius: 11px;
+  padding: 11px 13px;
+  flex-wrap: wrap;
+}
+.mix-retained {
+  background: #fff3de;
+  color: #684110;
+}
+.mix-caption strong,
+.mix-granted span {
+  overflow-wrap: anywhere;
+}
+.mix-caption small,
+.room-mix .section-head small {
+  font-size: 0.89rem;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.room-mix p {
+  font-size: 0.93rem;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.mix-slider input[type='range'] {
+  accent-color: var(--primary);
+  flex: 1;
+  min-width: 35px;
+  width: 100%;
+  height: 34px;
+  margin: 0;
+}
+.mix-slider output {
+  min-width: 3.2em;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mix-local,
+.mix-member {
+  display: grid;
+  gap: 5px;
+}
+.mix-reason {
+  color: #8b4214;
+  font-weight: 600;
+}
+.mix-local .mix-caption {
+  flex-wrap: wrap;
+}
+.film-join .mix-local,
+.speaker-options ~ .mix-local {
+  margin: 10px 0 12px;
+}
+.mix-member,
+.mix-master {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.mix-offline {
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.mix-mini {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: var(--soft);
+  color: var(--primary);
+}
+.mix-mini[aria-pressed='true'] {
+  background: #f9e1d9;
+  color: #9f3319;
+}
+.mix-mini:disabled {
+  opacity: 0.65;
+}
+.mix-master strong {
+  flex-shrink: 0;
+}
+.room-mix .section-head {
+  margin-bottom: 0;
+}

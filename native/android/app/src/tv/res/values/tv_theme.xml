@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Nearcast.TV" parent="Theme.Nearcast">
+        <item name="android:windowBackground">#0B2521</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#0B2521</item>
+        <item name="android:navigationBarColor">#0B2521</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

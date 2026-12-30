@@ -47,7 +47,7 @@ export class LiveCapture {
     this.callbacks = callbacks
   }
 
-  private async select(): Promise<MediaStreamTrack> {
+  private async select(music: boolean): Promise<MediaStreamTrack> {
     let stream: MediaStream
     try {
       stream = await this.platform.requestDisplay(selection)
@@ -69,6 +69,14 @@ export class LiveCapture {
       if (!audio) throw new Error('没有可用的音轨，请选择有声音的标签页，并勾选共享音频。')
       if (audio.getSettings().displaySurface === 'monitor') {
         throw new Error('不支持系统混音，请选择单个有声音的标签页。')
+      }
+      const settings = audio.getSettings() as MediaTrackSettings & {
+        suppressLocalAudioPlayback?: boolean
+      }
+      if (music && (surface !== 'browser' || settings.suppressLocalAudioPlayback !== true)) {
+        throw new Error(
+          '浏览器没有确认关闭原声。请在支持的 Chrome 或 Edge 中选另一个标签页，或用播放列表。',
+        )
       }
       this.track = audio
       return audio
@@ -94,10 +102,10 @@ export class LiveCapture {
     return context
   }
 
-  async start(): Promise<void> {
+  async start(music = false): Promise<void> {
     const { signal } = this.cancel
     // Both operations start in the user's click, before the first await.
-    const [track, context] = await waitFor(Promise.all([this.select(), this.activate()]), signal)
+    const [track, context] = await waitFor(Promise.all([this.select(music), this.activate()]), signal)
     ensureActive(signal)
     if (context.state !== 'running' || track.readyState !== 'live') {
       throw new Error('共享已中断，请重新选择一个有声音的标签页。')

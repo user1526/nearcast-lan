@@ -238,7 +238,7 @@ class FlacReader implements BlockReader {
         .getChannelData(channel)
         .set(decoded.getChannelData(channel).subarray(start - origin, end - origin))
     }
-    const last = frames.at(-1)!
+    const last = frames[frames.length - 1]!
     this.remember(first, offset)
     this.remember(last.number, offset + last.offset)
     this.remember(until, offset + last.end)

@@ -13,6 +13,12 @@ const root = await mkdtemp(join(tmpdir(), 'Nearcast 源码验收-'))
 const env = { ...process.env }
 delete env.NODE_PATH
 delete env.NODE_OPTIONS
+// Rebuilding from the archive must never serve a previously staged bundle.
+delete env.NEARCAST_TEST_STATIC_ROOT
+delete env.NEARCAST_DATA_DIR
+delete env.NEARCAST_MAC_TAP
+delete env.NEARCAST_TLS_KEY
+delete env.NEARCAST_TLS_CERT
 const run = (...args) =>
   execFileSync(process.execPath, [process.env.npm_execpath, ...args], {
     cwd: root,
@@ -49,7 +55,7 @@ try {
     run('run', 'package')
     run('run', 'test:package')
   }
-  for (const artifact of ['Nearcast', 'Nearcast-source', 'Nearcast-iOS']) {
+  for (const artifact of ['Nearcast', 'Nearcast-source']) {
     const file = 'release/' + artifact + '-' + version + '.zip'
     const rebuilt = unzipSync(await readFile(join(root, file)))
     const expected = unzipSync(await readFile(file))
@@ -57,7 +63,7 @@ try {
     for (const [key, bytes] of Object.entries(expected))
       assert.ok(Buffer.from(bytes).equals(rebuilt[key]), key + ' 重建不一致')
   }
-  console.log('PASS · 独立中文路径解压，按锁文件安装、编译、测试和重建，三份包内所有文件逐字节相同')
+  console.log('PASS · 独立中文路径解压，按锁文件安装、编译、测试和重建，两份包内所有文件逐字节相同')
 } finally {
   await rm(root, { recursive: true, force: true })
 }

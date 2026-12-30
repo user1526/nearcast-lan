@@ -36,7 +36,7 @@ xcodebuild -project native/ios/Nearcast.xcodeproj -scheme Nearcast \
 2. 选择分享方式。默认发送完整屏幕，不发送声音。要隐藏部分画面，可点「恢复隐私遮挡」挡住顶部 10% 与底部 7%。可单独控制，也可点击「显示完整画面」。每一边还可向内裁掉 0–40%，步长 1%。示意图的彩色区域会发送。遮挡按画面比例计算，无法识别通知的实际位置。演示前请开启专注模式并检查画面。
 3. 点击「检查并确认分享」，核对目标地址和可见范围。第一次配对会由前台应用访问本地网络，请按系统提示授权。拒绝过权限时，到系统的「隐私与安全性 → 本地网络」检查邻享。Apple 说明后台扩展发起的首次访问可能无法弹出权限提示，因此配对留在前台完成。[Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 4. 文档模式确认后即可演示。其余模式需要在 50 秒内点系统广播按钮，选择「邻享广播」并确认开始。只发应用声音时，仍需要系统广播授权。系统选择器隐藏麦克风按钮，扩展只处理 `.audioApp`，所有麦克风样本都会被忽略。[系统广播选择器](https://developer.apple.com/documentation/replaykit/rpsystembroadcastpickerview) · [应用音频样本](https://developer.apple.com/documentation/replaykit/rpsamplebuffertype/audioapp)
-5. 观看者在「屏幕共享」点击「观看屏幕」。需要声音时，在「来自同一设备的声音」找到「iPhone 应用声音」，点击「收听」。仅分享应用声音时，从「音频同播 → 应用声音」收听。JPEG 不内嵌音轨，收听同设备的独立音源后，画面按主机时间加 650 ms 对齐声音。可在接收端的「本机音画调节」继续微调。中转最多每秒 5 帧，无法保证逐帧声画同步。受保护的内容或应用也可能没有可用的画面或声音。
+5. 观看者在「屏幕共享」点击「观看屏幕」。需要声音时，在「来自同一设备的声音」找到「iPhone 应用声音」，点击「收听」。仅分享应用声音时，从「音频同播 → 应用声音」收听。JPEG 不内嵌音轨，收听同设备的独立音源后，画面按主机时间加 1500 ms 对齐声音。可在接收端的「本机音画调节」继续微调。中转最多每秒 5 帧，无法保证逐帧声画同步。受保护的内容或应用也可能没有可用的画面或声音。
 6. 从系统状态栏或控制中心停止广播，也可回到邻享点击「请求停止广播」。应用每半秒检查一次本机的停止请求。若应用提示状态中断，请先在控制中心确认广播已关闭。主机结束共享、房间撤销授权或连接断开后不会自动恢复。重新发起需要再次配对和确认。
 
 普通 HTTP 下配对码、令牌、画面与声音未经 TLS 加密。请只连接可信房间。HTTPS 使用系统的证书验证，证书需要受设备信任且包含房间 IP。应用拒绝重定向，未设置全局 ATS 放行。iOS 的本地网络和指定私网段例外见 [ATS 本地网络配置](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking) 与 [例外地址配置](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains)。

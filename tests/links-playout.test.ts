@@ -7,11 +7,9 @@ import {
   nativeTiming,
   playoutDelay,
   restoreTiming,
-  stepBuffer,
-  stepMillisecond,
   timingMax,
-  timingStep,
 } from '../client/links/playout.ts'
+import { adjustedMs, FINE_MS, COARSE_MS, audioRange, liveRange } from '../shared/timing.ts'
 import { ScreenAudio } from '../client/links/stream-audio.ts'
 
 function stub(t: TestContext, key: string, value: unknown) {
@@ -29,48 +27,35 @@ test('screen timing: shared buffer adds to both tracks, saved values are bounded
   assert.deepEqual(restoreTiming('{"buffer":"130","audio":-10,"video":1e100}'), {
     buffer: 0,
     audio: 0,
-    video: 500,
+    video: 2000,
   })
   assert.deepEqual(restoreTiming('{"buffer":180,"audio":52,"video":237}'), {
-    buffer: 180,
-    audio: 52,
-    video: 237,
+    buffer: 200,
+    audio: 50,
+    video: 250,
   })
   assert.deepEqual(playoutDelay({ buffer: 180, audio: 50, video: 240 }), { audio: 230, video: 420 })
-  assert.deepEqual(playoutDelay({ buffer: 9000, audio: 500, video: 9999 }), { audio: 5500, video: 5500 })
+  assert.deepEqual(playoutDelay({ buffer: 9000, audio: 500, video: 9999 }), { audio: 5500, video: 7000 })
 })
 
-test('screen timing: each 1 ms nudge is independent, saved exactly and blocked at its bounds', () => {
-  assert.equal(timingStep, 1)
-  const base = { buffer: 1039, audio: 127, video: 345 }
-  for (const field of ['buffer', 'audio', 'video'] as const) {
-    const advanced = stepMillisecond(base, field, 1)
-    assert.deepEqual(advanced, { ...base, [field]: base[field] + 1 })
-    assert.deepEqual(restoreTiming(JSON.stringify(advanced)), advanced)
-    assert.deepEqual(stepMillisecond(advanced, field, -1), base)
-    assert.deepEqual(stepMillisecond(nativeTiming, field, -1), nativeTiming)
-    assert.deepEqual(stepMillisecond(timingMax, field, 1), timingMax)
+test('delay controls: shared 50 ms and 1 s steps preserve offsets, clamp bounds and round legacy values', () => {
+  assert.equal(FINE_MS, 50)
+  assert.equal(COARSE_MS, 1000)
+  for (const max of Object.values(timingMax)) {
+    assert.equal(adjustedMs(150 + COARSE_MS, max), 1150)
+    assert.equal(adjustedMs(1150 - FINE_MS, max), 1100)
+    assert.equal(adjustedMs(-FINE_MS, max), 0)
+    assert.equal(adjustedMs(max + COARSE_MS, max), max)
   }
-  assert.deepEqual(stepBuffer(base, -1), { buffer: 39, audio: 127, video: 345 })
-  assert.deepEqual(playoutDelay(stepMillisecond(base, 'audio', 1)), { audio: 1167, video: 1384 })
-  assert.deepEqual(restoreTiming('{"audio":23.6,"video":45.2}'), { buffer: 0, audio: 24, video: 45 })
-})
-
-test('screen timing: repeated 1 s steps preserve fine offset, track settings and local bounds', () => {
-  const original = { buffer: 160, audio: 80, video: 120 }
-  const plus = stepBuffer(original, 1)
-  assert.deepEqual(plus, { ...original, buffer: 1160 })
-  assert.deepEqual(playoutDelay(plus), { audio: 1240, video: 1280 })
-  assert.deepEqual(stepBuffer(plus, -1), original)
-  assert.deepEqual(stepBuffer(original, -1), { ...original, buffer: 0 })
-  let state = original
-  for (let i = 0; i < 7; i++) state = stepBuffer(state, 1)
-  assert.deepEqual(state, { ...original, buffer: 5000 })
-  assert.deepEqual(restoreTiming(JSON.stringify(state)), state)
-  assert.deepEqual(playoutDelay(state), { audio: 5080, video: 5120 })
-  for (let i = 0; i < 7; i++) state = stepBuffer(state, -1)
-  assert.deepEqual(state, { ...original, buffer: 0 })
-  assert.equal(original.buffer, 160)
+  assert.equal(adjustedMs(-99999, audioRange.max, audioRange.min), -5000)
+  assert.equal(adjustedMs(99999, audioRange.max, audioRange.min), 5000)
+  assert.equal(adjustedMs(-99999, liveRange.max, liveRange.min), -1000)
+  assert.equal(adjustedMs(99999, liveRange.max, liveRange.min), 8500)
+  assert.deepEqual(restoreTiming('{"buffer":1074,"audio":23.6,"video":45.2}'), {
+    buffer: 1050,
+    audio: 0,
+    video: 50,
+  })
 })
 
 test('screen timing: video and presentation surfaces stay within the raw pixel budget in each orientation', () => {
@@ -341,19 +326,39 @@ test('screen timing: one audible path, no audio graph before a gesture, no reusi
   audio.configure(track, 130, true)
   assert.equal(contexts.length, 1)
   assert.equal(contexts[0]?.delay.delayTime.value, 0.13)
+  audio.configure(track, 11000, true)
+  assert.equal(contexts[0]?.delay.delayTime.value, 10)
   audio.configure(track, 0, true)
-  assert.equal(contexts[0]?.state, 'closed')
-  assert.equal(contexts[0]?.delay.connected, false)
-  assert.equal(video.muted, false)
+  assert.equal(contexts[0]?.state, 'running')
+  assert.equal(contexts[0]?.delay.connected, true)
+  assert.equal(contexts[0]?.delay.delayTime.value, 0)
+  assert.equal(video.muted, true)
   audio.configure(track, 100, true)
   assert.equal(video.muted, true)
   audio.configure(track, 100, false)
-  assert.equal(contexts[1]?.state, 'suspended')
-  assert.equal(contexts[1]?.delay.connected, false)
+  assert.equal(contexts[0]?.state, 'running')
+  assert.equal(contexts[0]?.delay.connected, true)
   audio.configure(track, 100, true)
-  assert.equal(contexts[1]?.delay.connected, true)
+  assert.equal(contexts.length, 1)
+  assert.equal(contexts[0]?.delay.connected, true)
   audio.configure({ readyState: 'live' } as MediaStreamTrack, 100, true)
-  assert.equal(contexts[1]?.state, 'closed')
+  assert.equal(contexts[0]?.state, 'closed')
+  assert.equal(contexts[0]?.delay.connected, false)
+  assert.equal(video.muted, true)
+  assert.deepEqual(states, [true, false])
+  assert.deepEqual(errors, [])
+})
+
+test('screen timing: zero delay can use the media element when Web Audio is unavailable', async (t) => {
+  const { audio, video, track, states, errors, contexts } = audioSetup(t)
+  Object.defineProperty(globalThis, 'AudioContext', { value: undefined, configurable: true })
+  audio.configure(track, 0, true)
+  assert.equal(video.muted, true)
+  audio.toggle()
+  await drain()
+  assert.equal(video.muted, false)
+  assert.equal(contexts.length, 0)
+  audio.mute()
   assert.equal(video.muted, true)
   assert.deepEqual(states, [true, false])
   assert.deepEqual(errors, [])

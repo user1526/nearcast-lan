@@ -121,6 +121,39 @@ function fixture(t: TestContext, { local = false, guest = false, cached = false 
   }
 }
 
+for (const scenario of ['同一房间', '主机重启', '授权撤销', '恢复失败']) {
+  test('长时间休眠后续期，仅对原房间保留本机收听权限 · ' + scenario, async (t) => {
+    const { client, info, platform, sockets, joins } = fixture(t, { guest: true })
+    info.roomId = ticket.id
+    await client.start()
+    await client.join('手机', '123456', false, true)
+    sockets[0]!.open()
+    sockets[0]!.confirm()
+    const reset = t.mock.method(client.player, 'reset')
+    const resetLive = t.mock.method(client.live, 'reset')
+    info.remembered = scenario !== '授权撤销'
+    if (scenario === '主机重启') info.roomId = saved.id
+    platform.files.restoreDevice = async () => {
+      if (scenario === '恢复失败') throw new Error('房间已锁定')
+      return saved
+    }
+    sockets[0]!.end(4001)
+    await setImmediate()
+    assert.equal(reset.mock.callCount(), scenario === '同一房间' ? 0 : 1)
+    assert.equal(resetLive.mock.callCount(), reset.mock.callCount())
+    if (scenario === '同一房间' || scenario === '主机重启') {
+      sockets[1]!.open()
+      sockets[1]!.confirm(saved.id)
+      assert.equal(client.snapshot().phase, 'online')
+      assert.equal(client.snapshot().id, saved.id)
+    } else {
+      assert.equal(sockets.length, 1)
+      assert.equal(client.snapshot().phase, 'join')
+    }
+    assert.equal(joins.length, 1)
+  })
+}
+
 test('首次建立实时连接超时会停下，重试复用配对结果，旧连接的迟到回调均无效', async (t) => {
   const { client, sockets, joins, tick } = fixture(t)
   await client.start()

@@ -11,8 +11,14 @@ final class ShareSpec {
     final LiveTrack[] tracks;
 
     ShareSpec(String address, String code, String name, boolean screen, int[] insets, int[] uids, String[] names) {
+        this(address, code, name, screen, insets, uids, names, false);
+    }
+
+    ShareSpec(String address, String code, String name, boolean screen, int[] insets, int[] uids, String[] names, boolean allowRestore) {
         this.address = RoomAddress.normalize(address);
-        if (code == null || !code.matches("[0-9]{6}")) throw new IllegalArgumentException("请输入 6 位配对码");
+        if (code == null || (!code.matches("[0-9]{6}") &&
+            !(allowRestore && code.isEmpty() && this.address.startsWith("https://"))))
+            throw new IllegalArgumentException("请输入 6 位配对码");
         this.code = code;
         this.name = RoomAddress.label(name, "Android 手机");
         if (insets == null || insets.length != 4) throw new IllegalArgumentException("缺少裁剪设置");

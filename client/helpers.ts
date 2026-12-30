@@ -1,6 +1,15 @@
 import type { Member } from '../shared/protocol.ts'
+import { nativeEdition } from '../shared/edition.ts'
+import { persistPreference } from './native.ts'
+
+/** This hint only selects presentation defaults. Native capabilities require the room handshake. */
+export function tvWebView(): boolean {
+  return /\bNearcastTV\b/i.test(navigator.userAgent)
+}
 
 export function clientKind(): Member['kind'] {
+  // Protocol v3 has three device classes. Use the wide-screen class for TV.
+  if (tvWebView()) return 'desktop'
   if (
     /iPad|Tablet/i.test(navigator.userAgent) ||
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
@@ -10,6 +19,7 @@ export function clientKind(): Member['kind'] {
 }
 export function defaultName(): string {
   const agent = navigator.userAgent
+  if (tvWebView()) return '客厅电视'
   if (clientKind() === 'tablet') return /Macintosh|iPad/.test(agent) ? 'iPad' : '我的平板'
   if (clientKind() === 'phone') return /iPhone/.test(agent) ? 'iPhone' : '我的手机'
   return /Macintosh/.test(agent) ? '我的 Mac' : /Windows/.test(agent) ? '我的电脑' : '我的设备'
@@ -74,6 +84,7 @@ export const store = {
       const storage = session ? sessionStorage : localStorage
       if (value === null) storage.removeItem('nearcast.' + key)
       else storage.setItem('nearcast.' + key, value)
+      if (nativeEdition && !session) persistPreference(key, value)
     } catch {
       /* Incognito and embedded browsers may disable storage. */
     }

@@ -85,17 +85,17 @@ function selectMedia(current: AudioTimeline, track: AudioTrack): AudioTimeline {
   return value
 }
 
-function choose(current: AudioTimeline, track: AudioTrack, now: number): AudioTimeline {
+function choose(current: AudioTimeline, track: AudioTrack, now: number, lead = 400): AudioTimeline {
   return {
     ...selectMedia(current, track),
     revision: current.revision + 1,
     positionMs: 0,
-    anchorMs: current.running ? now + 400 : 0,
+    anchorMs: current.running ? now + lead : 0,
   }
 }
 
 /** Unlisting never deletes the underlying file. Deleting a file uses the same transition. */
-export function unlistTrack(current: AudioTimeline, id: string, now: number): AudioTimeline {
+export function unlistTrack(current: AudioTimeline, id: string, now: number, lead = 400): AudioTimeline {
   const list = currentList(current)
   const index = list.findIndex((track) => track.trackId === id)
   if (index < 0) return current
@@ -103,7 +103,7 @@ export function unlistTrack(current: AudioTimeline, id: string, now: number): Au
   if (!playlist.length) return stopped(current.revision + 1)
   if (current.trackId !== id) return { ...current, playlist, revision: current.revision + 1 }
   const target = playlist[index] ?? (current.loop === 'all' ? playlist[0]! : playlist.at(-1)!)
-  return choose({ ...current, playlist }, target, now)
+  return choose({ ...current, playlist }, target, now, lead)
 }
 
 /**
@@ -142,6 +142,7 @@ export function applyAudio(
   command: AudioCommand,
   now: number,
   findFile: (id: string) => FileEntry | undefined,
+  lead = 400,
 ): AudioTimeline {
   if (current.revision !== command.revision) {
     throw new RoomError('revision', '其他设备已修改播放列表或进度，请按最新状态重试', 409)
@@ -184,8 +185,8 @@ export function applyAudio(
       const target = list.find((track) => track.trackId === command.trackId)
       if (!target) throw new RoomError('playlist', '这首音频已不在播放列表中', 409)
       return command.type === 'audio.remove'
-        ? unlistTrack(current, target.trackId, now)
-        : choose(current, target, now)
+        ? unlistTrack(current, target.trackId, now, lead)
+        : choose(current, target, now, lead)
     }
     case 'audio.pause':
       return { ...next, running: false }
@@ -198,18 +199,18 @@ export function applyAudio(
       return {
         ...(resume ? selectMedia(next, resume) : next),
         running: true,
-        anchorMs: now + LIMITS.leadMs,
+        anchorMs: now + Math.max(LIMITS.leadMs, lead),
         positionMs: ended ? 0 : positionMs,
       }
     }
     case 'audio.seek': {
       const upcoming = getNextTrack(current)
       if (command.positionMs >= current.durationMs && current.running && upcoming)
-        return choose(current, upcoming, now)
+        return choose(current, upcoming, now, lead)
       return {
         ...next,
         positionMs: Math.min(command.positionMs, current.durationMs),
-        anchorMs: now + (current.running ? 400 : 0),
+        anchorMs: now + (current.running ? lead : 0),
         running: current.running && command.positionMs < current.durationMs,
       }
     }
